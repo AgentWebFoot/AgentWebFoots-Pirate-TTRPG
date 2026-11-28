@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pirate TTRPG Preview</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/games/PirateSystem/builder-docks.css">
+  <link rel="stylesheet" href="/games/PirateSystem/bug-report.css">
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/games/PirateSystem/bug-report.js"></script>
 </head>
 <body>
   <header class="simulator">
@@ -59,7 +62,9 @@
       <div class="pirate-links">
         <a href="/projects/PirateCompendium">Compendium</a>
         <a href="/projects/PirateCharacterSheet">Character</a>
+        <a href="/projects/PirateCampaigns">Campaign</a>
         <a href="/projects/PirateNpcBuilder">NPC Builder</a>
+        <a href="/projects/PirateShipBuilder">Ship Builder</a>
         <a href="/projects/PirateCustom">Expansions</a>
       </div>
       <dialog aria-labelledby="pirate-settings-title">
@@ -72,6 +77,742 @@
         <div class="pirate-role-list"></div>
       </dialog>
     </section>
+  </template>
+  <template id="ship-builder">
+    <section class="character-library ship-builder" aria-labelledby="ship-builder-title">
+      <div class="character-library-inner">
+        <header class="character-library-header"><h1 id="ship-builder-title">Ship Builder</h1></header>
+        <aside class="builder-library-dock" data-ship-library aria-label="Ship Library">
+          <button type="button" class="builder-library-toggle" data-toggle-ship-library aria-expanded="false" aria-controls="ship-library-panel">Open Ships</button>
+          <div id="ship-library-panel" class="builder-library-panel ship-library-panel" inert>
+            <header class="ship-library-header">
+              <h2>Ship Library</h2>
+              <button type="button" class="board-button" data-minimize-ship-library>Minimize</button>
+            </header>
+            <div class="ship-button-row" role="group" aria-label="Ship library source">
+              <button type="button" class="board-button" data-ship-source="compendium" aria-pressed="true">Compendium</button>
+              <button type="button" class="board-button" data-ship-source="personal" aria-pressed="false">My Ships</button>
+            </div>
+            <p class="ship-library-hint" data-ship-library-hint></p>
+            <label>Search <input type="search" data-ship-search placeholder="Search by name or type"></label>
+            <details class="ship-library-filters">
+              <summary>Sort and Filter</summary>
+              <label>Sort by
+                <select data-ship-sort>
+                  <option value="name">Name</option><option value="type">Type</option><option value="health">Hull Health</option>
+                </select>
+              </label>
+              <label>Order
+                <select data-ship-order><option value="asc">Ascending</option><option value="desc">Descending</option></select>
+              </label>
+              <label>Type <select data-ship-type></select></label>
+              <label data-ship-storage-field hidden>Storage
+                <select data-ship-storage><option value="">All</option><option value="local">Local</option><option value="cloud">Cloud</option></select>
+              </label>
+            </details>
+            <div class="ship-library-header">
+              <button type="button" class="board-button" data-new-ship>New Ship</button>
+              <button type="button" class="board-button" data-refresh-ships>Refresh</button>
+              <button type="button" class="board-button" data-delete-ship hidden>Delete Saved Ship</button>
+            </div>
+            <p class="ship-library-hint" data-ship-count role="status"></p>
+            <ul data-ship-library-list></ul>
+          </div>
+        </aside>
+        <form data-ship-editor>
+          <fieldset data-ship-fields>
+            <div class="ship-builder-fields" data-ship-stats></div>
+            <section aria-labelledby="ship-weapons-title">
+              <h2 id="ship-weapons-title">Weapons</h2>
+              <div data-ship-weapons></div>
+              <div class="character-actions"><button type="button" data-add-weapon>Add Weapon</button></div>
+            </section>
+            <section aria-labelledby="ship-abilities-title">
+              <h2 id="ship-abilities-title">Abilities</h2>
+              <div data-ship-abilities></div>
+              <div class="character-actions"><button type="button" data-add-ability>Add Ability</button></div>
+            </section>
+          </fieldset>
+          <input type="file" accept="application/json,.json" data-ship-import-file hidden>
+          <div class="builder-action-dock">
+            <p class="builder-action-message character-status" role="status"></p>
+            <p class="builder-action-message character-error" role="alert"></p>
+            <div class="builder-actions">
+              <button type="button" class="builder-action-button" data-export-ship>Export</button>
+              <button type="button" class="builder-action-button" data-import-ship>Import</button>
+              <button type="button" class="builder-action-button" data-toggle-ship-edit aria-pressed="false">Toggle Edit</button>
+              <button type="button" class="builder-action-button" data-save-ship="personal">Save to My Ships</button>
+              <button type="button" class="builder-action-button" data-save-ship="compendium" hidden>Save to Compendium</button>
+              <button type="button" class="builder-action-button" data-save-ship="campaign" hidden>Save Ship</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+  </template>
+  <template id="campaigns">
+    <section class="character-library campaigns" aria-labelledby="campaign-title">
+      <div class="character-library-inner">
+        <header class="character-library-header"><h1 id="campaign-title">Campaigns</h1></header>
+        <p class="character-status" role="status">Loading campaigns…</p>
+        <p class="character-error" role="alert"></p>
+        <div data-campaign-content></div>
+      </div>
+    </section>
+  </template>
+  <template id="campaign-list">
+    <form class="campaign-form character-actions">
+      <label>Campaign name <input name="name" required maxlength="100" autocomplete="off"></label>
+      <button>Create Campaign</button>
+    </form>
+    <section aria-labelledby="campaign-owner-title">
+      <h2 id="campaign-owner-title">Campaigns you run</h2>
+      <ul class="character-grid" data-owned-campaigns></ul>
+    </section>
+    <section aria-labelledby="campaign-player-title">
+      <h2 id="campaign-player-title">Campaigns you’ve joined</h2>
+      <ul class="character-grid" data-joined-campaigns></ul>
+    </section>
+  </template>
+  <template id="campaign-detail">
+    <p data-sea-master></p>
+    <div class="character-actions campaign-form"><a data-campaign-board>Launch Game</a></div>
+    <section data-invite-tools hidden aria-labelledby="campaign-invite-title">
+      <h2 id="campaign-invite-title">Invite players</h2>
+      <div class="campaign-form character-actions">
+        <label id="campaign-invite-link" hidden>Invite link <input type="url" readonly></label>
+        <button type="button" data-toggle-invite aria-controls="campaign-invite-link" aria-expanded="false">Show Invite Link</button>
+        <button type="button" data-copy-invite>Copy Invite Link</button>
+        <button type="button" data-replace-invite>Replace Invite Link</button>
+      </div>
+      <p data-invite-expiry></p>
+    </section>
+    <section aria-labelledby="campaign-roster-title">
+      <h2 id="campaign-roster-title">Roster</h2>
+      <ul class="character-grid" data-campaign-roster></ul>
+    </section>
+    <div data-campaign-sheets>
+    <section data-campaign-folders-section hidden aria-labelledby="campaign-folders-title">
+      <div class="campaign-characters-header">
+        <h2 id="campaign-folders-title">Folders</h2>
+        <div class="character-actions" data-folder-controls hidden>
+          <button type="button" data-new-folder aria-haspopup="dialog">New Folder</button>
+        </div>
+      </div>
+      <div class="folder-drop-root" data-folder-drop-root hidden>Drop here to move to the top level</div>
+      <div data-campaign-folders></div>
+    </section>
+    <section id="campaign-characters" aria-labelledby="campaign-characters-title">
+      <div class="campaign-characters-header">
+        <h2 id="campaign-characters-title">Assigned characters</h2>
+        <div class="character-actions">
+          <button type="button" data-open-assignment-picker aria-haspopup="dialog">Add Character</button>
+        </div>
+      </div>
+      <ul class="character-grid" data-campaign-characters></ul>
+    </section>
+    <section id="campaign-npcs" hidden aria-labelledby="campaign-npcs-title">
+      <div class="campaign-characters-header">
+        <h2 id="campaign-npcs-title">Assigned NPCs</h2>
+        <div class="character-actions" data-npc-controls hidden>
+          <button type="button" data-open-assignment-picker aria-haspopup="dialog">Add NPC</button>
+        </div>
+      </div>
+      <ul class="character-grid" data-campaign-npcs></ul>
+    </section>
+    <section id="campaign-ships" aria-labelledby="campaign-ships-title">
+      <div class="campaign-characters-header">
+        <h2 id="campaign-ships-title">Ships</h2>
+        <div class="character-actions"><button type="button" data-open-assignment-picker aria-haspopup="dialog">Add Ship</button></div>
+      </div>
+      <ul class="character-grid" data-campaign-ships></ul>
+    </section>
+    </div>
+  </template>
+  <template id="campaign-folder-editor">
+    <dialog aria-labelledby="campaign-folder-dialog-title">
+      <header class="character-dialog-header">
+        <h2 id="campaign-folder-dialog-title"></h2>
+      </header>
+      <p class="character-error" role="alert"></p>
+      <form class="character-sharing-form">
+        <label>Folder name <input name="name" required maxlength="80" autocomplete="off" autofocus></label>
+        <div class="character-actions">
+          <button type="button" data-close-folder-editor>Cancel</button>
+          <button type="submit">Create Folder</button>
+        </div>
+      </form>
+    </dialog>
+  </template>
+  <template id="campaign-board">
+    <section class="character-library campaign-board" aria-labelledby="board-title">
+      <header class="board-header">
+        <div class="board-heading">
+          <h1 id="board-title">Board</h1>
+          <span data-board-campaign></span>
+        </div>
+        <div class="board-scene-heading" data-board-scene-title hidden>
+          <h2 data-board-scene-name hidden></h2>
+          <details class="board-scene-menu" data-scenes-menu hidden>
+            <summary class="board-button" aria-label="Scenes"><span data-scene-menu-label>Scenes</span></summary>
+            <div class="board-tools board-scene-dropdown">
+              <div class="board-control-stack" data-current-scene-tools hidden>
+                <ul class="board-scene-list" aria-label="Saved scenes" data-scene-choices></ul>
+                <button type="button" class="board-button" data-activate-scene>Make Active</button>
+              </div>
+              <form class="board-control-stack" data-create-scene>
+                <label>New scene <input name="name" maxlength="80" required autocomplete="off"></label>
+                <button class="board-button">Create Scene</button>
+              </form>
+            </div>
+          </details>
+          <span data-board-scene-state></span>
+        </div>
+        <div class="board-header-actions">
+          <p class="board-connection" role="status" data-board-connection>Connecting to board…</p>
+          <button type="button" class="board-button" data-toggle-panel aria-controls="board-panel" aria-expanded="true">Hide Panel</button>
+        </div>
+      </header>
+      <p class="character-error" role="alert" data-board-error></p>
+      <div class="board-workspace">
+        <div class="board-canvas">
+          <p class="board-empty" data-board-empty hidden></p>
+          <div class="board-map" data-board-scene hidden>
+            <div class="board-viewport" tabindex="0" aria-label="Board map">
+              <div class="board-plane">
+                <div class="board-stage">
+                  <img class="board-background" alt="" draggable="false" hidden>
+                  <canvas class="board-drawing-layer" data-map-drawings aria-hidden="true"></canvas>
+                  <div class="board-map-pieces" inert></div>
+                  <div class="board-indicator-layer board-map-indicator-layer"></div>
+                  <div class="board-grid-overlay" aria-hidden="true" hidden></div>
+                  <canvas class="board-drawing-layer" data-drawing-layer aria-hidden="true"></canvas>
+                  <textarea class="board-inline-text" data-board-inline-text aria-label="Board text" rows="1" maxlength="240" wrap="off" spellcheck="false" hidden></textarea>
+                  <div class="board-token-layer"></div>
+                  <div class="board-indicator-layer board-token-indicator-layer"></div>
+                  <div class="board-sea-master-layer" hidden>
+                    <canvas class="board-drawing-layer" data-sea-master-drawings aria-hidden="true"></canvas>
+                    <div class="board-sea-master-pieces" inert></div>
+                    <div class="board-indicator-layer board-sea-master-indicator-layer"></div>
+                  </div>
+                  <div class="board-measure-overlay" data-measure-overlay hidden></div>
+                  <div class="board-ping-overlay" data-ping-overlay aria-hidden="true"></div>
+                  <canvas class="board-lighting-fog" data-lighting-fog aria-hidden="true" hidden></canvas>
+                  <div class="board-token-layer board-owned-token-layer"></div>
+                  <div class="board-indicator-layer board-token-indicator-layer board-owned-indicator-layer"></div>
+                  <canvas class="board-lighting-walls" data-lighting-walls aria-hidden="true" hidden></canvas>
+                  <canvas class="board-lighting-drawings" data-lighting-drawings aria-hidden="true" hidden></canvas>
+                  <div class="board-door-controls" data-board-doors role="group" aria-label="Doors"></div>
+                  <div class="board-scene-lights" data-scene-lights hidden></div>
+                  <div class="board-image-handles" role="group" aria-label="Piece sizing and rotation" hidden>
+                    <button type="button" class="board-image-handle" data-corner="nw" aria-label="Resize from top left"></button>
+                    <button type="button" class="board-image-handle" data-corner="ne" aria-label="Resize from top right"></button>
+                    <button type="button" class="board-image-handle" data-corner="sw" aria-label="Resize from bottom left"></button>
+                    <button type="button" class="board-image-handle" data-corner="se" aria-label="Resize from bottom right"></button>
+                    <button type="button" class="board-image-handle" data-side="w" aria-label="Resize width from the left"></button>
+                    <button type="button" class="board-image-handle" data-side="e" aria-label="Resize width from the right"></button>
+                    <button type="button" class="board-image-handle" data-side="n" aria-label="Resize height from the top"></button>
+                    <button type="button" class="board-image-handle" data-side="s" aria-label="Resize height from the bottom"></button>
+                    <button type="button" class="board-image-handle board-rotate-handle" aria-label="Rotate piece"></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <label class="board-zoom">Zoom <input type="range" min="10" max="250" step="10" value="100" aria-label="Board zoom"><span data-board-zoom>100%</span></label>
+            <p class="board-measure-help" id="board-measure-instructions" data-measure-help hidden>Drag or click to measure. Q adds a waypoint. Esc cancels the current path.</p>
+          </div>
+          <div class="board-layer-dock">
+            <div class="board-toolbar">
+              <div class="board-layer-switch" role="group" aria-label="Layers" hidden>
+                <span>Layers</span>
+                <button type="button" class="board-button" data-layer="lighting" aria-controls="board-layer-tools" aria-expanded="false" disabled>Lighting</button>
+                <button type="button" class="board-button" data-layer="sea-master" aria-controls="board-layer-tools" aria-expanded="false" disabled>Sea Master</button>
+                <button type="button" class="board-button" data-layer="tokens" aria-pressed="true" disabled>Tokens</button>
+                <button type="button" class="board-button" data-layer="map" aria-controls="board-layer-tools" aria-expanded="false" disabled>Map</button>
+              </div>
+              <button type="button" class="board-button" data-select-tool aria-pressed="true" disabled>Select</button>
+              <button type="button" class="board-button" data-pan-tool aria-pressed="false" disabled>Pan</button>
+              <button type="button" class="board-button board-measure-toggle" data-measure-toggle aria-expanded="false" aria-controls="board-measure-options" disabled>Measure</button>
+              <button type="button" class="board-button board-dice-toggle" data-dice-toggle aria-expanded="false" aria-controls="board-dice-tools" disabled>Dice</button>
+              <button type="button" class="board-button board-drawing-toggle" data-drawing-toggle aria-expanded="false" aria-controls="board-drawing-tools" disabled>Draw</button>
+              <button type="button" class="board-button" data-door-tool aria-expanded="false" aria-controls="board-drawing-tools" hidden disabled>Door</button>
+              <button type="button" class="board-button" data-place-light-tool aria-pressed="false" hidden disabled>Place Light</button>
+            </div>
+            <form id="board-drawing-tools" class="board-tools board-control-stack" data-drawing-tools aria-label="Drawing tools" hidden>
+              <label>Tool
+                <select name="kind">
+                  <option value="pen">Freehand</option>
+                  <option value="line">Line</option>
+                  <option value="rectangle">Rectangle</option>
+                  <option value="circle">Circle</option>
+                  <option value="text">Text</option>
+                  <option value="eraser">Eraser</option>
+                </select>
+              </label>
+              <div class="board-control-stack" data-door-settings hidden>
+                <label class="board-door-switch"><input type="checkbox" name="doorSecret" role="switch"> Secret</label>
+                <label class="board-door-switch"><input type="checkbox" name="doorLocked" role="switch"> Locked</label>
+                <label class="board-door-switch"><input type="checkbox" name="doorOpen" role="switch"> Opened</label>
+              </div>
+              <label hidden>Wall type
+                <select name="wallType" disabled>
+                  <option value="solid">Solid</option>
+                  <option value="transparent">Transparent</option>
+                  <option value="one-way">One Way</option>
+                  <option value="curtain">Curtain</option>
+                  <option value="environmental">Environmental</option>
+                </select>
+              </label>
+              <div class="board-grid-size-fields" data-drawing-color-controls>
+                <label>Color <input type="color" name="color" value="#8af0e8"></label>
+                <label data-drawing-stroke>Stroke width <input type="range" name="width" min="2" max="20" value="5"></label>
+                <label data-drawing-font hidden>Text size <input type="number" name="fontSize" min="12" max="80" value="28" disabled required></label>
+              </div>
+              <label class="board-check-label"><input type="checkbox" name="snap"> Snap to grid</label>
+              <p class="board-hint" data-drawing-hint>Drag on the scene to draw. Press Esc to stop.</p>
+            </form>
+            <form class="board-tools board-control-stack" data-drawing-style aria-label="Selected drawing" hidden>
+              <div class="board-grid-size-fields" data-drawing-style-fields>
+                <label><span data-drawing-color-label>Outline color</span><input name="color" type="color"></label>
+                <label><span data-drawing-opacity-label>Outline opacity</span><input name="strokeOpacity" type="range" min="0" max="100"></label>
+                <label data-drawing-fill>Fill color <input name="fill" type="color"></label>
+                <label data-drawing-fill>Fill opacity <input name="fillOpacity" type="range" min="0" max="100"></label>
+              </div>
+              <div class="board-control-stack" data-wall-style hidden>
+                <label>Wall type
+                  <select name="wallType">
+                    <option value="solid">Solid</option>
+                    <option value="transparent">Transparent</option>
+                    <option value="one-way">One Way</option>
+                    <option value="curtain">Curtain</option>
+                    <option value="environmental">Environmental</option>
+                  </select>
+                </label>
+                <button type="button" class="board-button" data-reverse-wall aria-pressed="false" title="Arrows show which direction light can pass" hidden>Reverse Direction</button>
+              </div>
+              <div class="board-control-stack" data-door-settings hidden>
+                <label class="board-door-switch"><input type="checkbox" name="doorSecret" role="switch"> Secret</label>
+                <label class="board-door-switch"><input type="checkbox" name="doorLocked" role="switch"> Locked</label>
+                <label class="board-door-switch"><input type="checkbox" name="doorOpen" role="switch"> Opened</label>
+              </div>
+              <button type="button" class="board-button" data-edit-drawing-text hidden>Edit Text</button>
+            </form>
+            <form id="board-dice-tools" class="board-tools board-control-stack" data-dice-form aria-label="Dice roller" hidden>
+              <div class="board-dice-fields">
+                <label>Quantity <input name="count" type="number" value="1" min="1" max="100" step="1" required></label>
+                <label>Die
+                  <select name="sides">
+                    <option value="4">d4</option>
+                    <option value="6">d6</option>
+                    <option value="8">d8</option>
+                    <option value="10">d10</option>
+                    <option value="12">d12</option>
+                    <option value="20" selected>d20</option>
+                    <option value="100">d100</option>
+                  </select>
+                </label>
+                <label>Modifier <input name="modifier" type="number" value="0" min="-99999" max="99999" step="1" required></label>
+              </div>
+              <label>Roll mode
+                <select name="mode" aria-describedby="board-dice-mode-hint">
+                  <option value="normal">Normal</option>
+                  <option value="advantage">Advantage</option>
+                  <option value="disadvantage">Disadvantage</option>
+                </select>
+              </label>
+              <p id="board-dice-mode-hint" class="board-hint" data-dice-mode-hint hidden>Advantage and disadvantage apply to one d20.</p>
+              <label>Chat visibility
+                <select name="audience">
+                  <option value="everyone">Everyone</option>
+                  <option value="gm">GM (you and the Sea Master)</option>
+                  <option value="secret">Secret (Sea Master only)</option>
+                </select>
+              </label>
+              <button type="submit" class="board-button" data-dice-roll>Roll</button>
+              <p class="board-hint" data-dice-status role="status" hidden></p>
+            </form>
+            <form id="board-measure-options" class="board-tools" data-measure-options aria-label="Measurement settings" hidden>
+              <div class="board-control-stack">
+                <label>Shape
+                  <select name="shape">
+                    <option value="line">Line</option>
+                    <option value="square">Square</option>
+                    <option value="circle">Circle</option>
+                  </select>
+                </label>
+                <label data-measure-origin hidden>Measure from
+                  <select name="origin">
+                    <option value="center">From center</option>
+                    <option value="edge">Edge to edge</option>
+                  </select>
+                </label>
+                <label>After measuring
+                  <select name="duration">
+                    <option value="keep">Linger</option>
+                    <option value="temporary">Instant</option>
+                  </select>
+                </label>
+                <label>Visible to
+                  <select name="audience">
+                    <option value="you">Only you</option>
+                    <option value="sea-master">You and the Sea Master</option>
+                    <option value="everyone">Everyone</option>
+                  </select>
+                </label>
+                <button type="submit" class="board-button" data-measure-start>Start measuring</button>
+              </div>
+            </form>
+            <div id="board-layer-tools" class="board-tools" hidden>
+              <div class="board-control-stack" data-map-tools hidden>
+                <label class="board-check-label"><input type="checkbox" data-snap-grid> Snap to Grid</label>
+                <form class="board-control-stack" data-grid-size>
+                  <div class="board-grid-size-fields">
+                    <label>Columns <input name="columns" type="number" min="1" step="1" required></label>
+                    <label>Rows <input name="rows" type="number" min="1" step="1" required></label>
+                  </div>
+                  <label>Snap alignment
+                    <select name="alignment">
+                      <option value="center">Cell centers</option>
+                      <option value="edge">Grid edges</option>
+                    </select>
+                  </label>
+                  <button class="board-button">Apply Grid Settings</button>
+                </form>
+                <form class="board-control-stack" data-scene-scale>
+                  <div class="board-grid-size-fields">
+                    <label>Distance per square <input name="distance" type="number" step="any" max="1000000000" required></label>
+                    <label>Unit <input name="unit" list="board-scale-units" maxlength="20" required autocomplete="off"></label>
+                  </div>
+                  <datalist id="board-scale-units">
+                    <option value="ft" label="Feet"></option>
+                    <option value="m" label="Meters"></option>
+                    <option value="mi" label="Miles"></option>
+                    <option value="km" label="Kilometers"></option>
+                    <option value="yd" label="Yards"></option>
+                    <option value="in" label="Inches"></option>
+                    <option value="nmi" label="Nautical miles"></option>
+                  </datalist>
+                  <button class="board-button">Apply Scale</button>
+                </form>
+                <form class="board-control-stack" data-scene-colors>
+                  <div class="board-grid-size-fields">
+                    <label>Background color <input name="background" type="color"></label>
+                    <label>Grid color <input name="grid" type="color"></label>
+                  </div>
+                  <button class="board-button">Apply Colors</button>
+                </form>
+                <p class="board-hint" data-map-piece-hint>Select a token or image on the board to adjust it.</p>
+                <div class="board-control-stack" data-map-piece-info hidden>
+                  <h3 data-map-piece-name></h3>
+                  <p class="board-hint">Drag a side to change width or height, a corner to scale, or the round handle to rotate. Press Delete to remove the selected piece.</p>
+                </div>
+                <details class="board-control-stack board-background-tools">
+                  <summary>Scene background</summary>
+                  <button type="button" class="board-button" data-clear-map>Clear Background</button>
+                </details>
+              </div>
+              <div class="board-control-stack" data-sea-master-tools hidden>
+                <label>Sea Master Layer Opacity
+                  <input type="range" data-sea-master-opacity min="0" max="100" value="65">
+                  <output data-sea-master-opacity-value>65%</output>
+                </label>
+                <p class="board-hint">Drag tokens or images here to place them privately. Use Draw to add private shapes and text.</p>
+              </div>
+              <div class="board-control-stack" data-lighting-tools hidden>
+                <label class="board-check-label"><input type="checkbox" data-lighting-enabled> Enable lighting</label>
+                <label>Environment Darkness
+                  <input type="range" data-environment-darkness min="0" max="100" value="0">
+                  <output data-environment-darkness-value>0%</output>
+                </label>
+                <label>Sea Master Darkness
+                  <input type="range" data-lighting-darkness min="0" max="100" value="40">
+                  <output data-lighting-darkness-value>40%</output>
+                </label>
+                <label data-scene-light-fade-control hidden>Edge Fade
+                  <input type="range" data-scene-light-fade min="0" max="100" value="0">
+                  <output data-scene-light-fade-value>0%</output>
+                </label>
+                <p class="board-hint" data-lighting-hint>Use Draw for walls. Select a light and press Delete to remove it.</p>
+              </div>
+            </div>
+          </div>
+          <div class="board-sheet-windows">
+            <template data-sheet-window>
+              <section class="board-sheet-window" role="dialog">
+                <header class="board-sheet-header" role="group" tabindex="0" aria-label="Move sheet window with arrow keys">
+                  <h2></h2>
+                  <button type="button" class="board-button" data-minimize-sheet aria-expanded="true">Minimize</button>
+                  <button type="button" class="board-button" data-close-sheet>Close</button>
+                </header>
+                <div class="board-sheet-content"></div>
+                <button type="button" class="board-sheet-resize" aria-label="Resize sheet window with arrow keys"></button>
+              </section>
+            </template>
+            <template data-token-editor>
+              <form class="board-token-name-form" data-gm-token-setting>
+                <label>Token name <input name="label" maxlength="60" autocomplete="off"></label>
+                <button type="submit" class="board-button">Save Name</button>
+              </form>
+              <fieldset class="board-token-permissions" data-gm-token-setting>
+                <legend>Players who can move this token</legend>
+                <div data-token-players></div>
+                <p class="board-hint" data-token-no-players hidden>No other players have joined.</p>
+              </fieldset>
+              <fieldset class="board-token-permissions" data-gm-token-setting>
+                <legend>Players who can see from this token</legend>
+                <div data-token-vision-players></div>
+                <p class="board-hint" data-token-no-vision-players hidden>No other players have joined.</p>
+              </fieldset>
+              <form class="board-control-stack board-token-vision-form" data-token-vision-ranges data-gm-token-setting>
+                <fieldset class="board-control-stack">
+                  <legend>Vision ranges (<span data-token-vision-unit></span>)</legend>
+                  <label>Normal vision <input type="number" name="normal" min="0" step="any" placeholder="Unlimited"></label>
+                  <label>Night vision <input type="number" name="night" min="0" step="any" required></label>
+                  <p class="board-hint">Leave normal vision blank for unlimited range. Use 0 to turn either vision off.</p>
+                  <button type="submit" class="board-button">Save Vision</button>
+                </fieldset>
+              </form>
+              <form class="board-control-stack board-token-vision-form" data-token-light>
+                <fieldset class="board-control-stack">
+                  <legend>Light Emitted</legend>
+                  <label><span>Radius (<span data-token-light-unit></span>)</span>
+                    <input name="radius" type="number" min="0" step="any" required>
+                  </label>
+                  <label>Edge Fade
+                    <input name="fade" type="range" min="0" max="100" value="0">
+                    <output data-token-light-fade-value>0%</output>
+                  </label>
+                  <p class="board-hint">Set the radius to 0 to turn the light off.</p>
+                  <button type="submit" class="board-button">Save Light</button>
+                </fieldset>
+              </form>
+              <form class="board-token-indicators-form" data-gm-token-setting>
+                <fieldset>
+                  <legend>Stat indicators</legend>
+                  <label>Apply to
+                    <select name="scope">
+                      <option value="token">This token</option>
+                      <option value="sheet">All tokens linked to this sheet</option>
+                    </select>
+                  </label>
+                  <div data-indicator-fields></div>
+                  <p class="board-hint">Custom has no sheet link. Leave a linked value or maximum blank to use the sheet’s value when available. A maximum adds a bar that stays visible.</p>
+                  <button type="submit" class="board-button">Save Indicators</button>
+                </fieldset>
+              </form>
+            </template>
+          </div>
+          <div class="board-piece-menu" role="menu" aria-label="Board piece actions" hidden>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="preview">Preview</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="edit">Edit</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="conditions" aria-haspopup="dialog">Conditions</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="copy">Copy</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="lock">Lock in place</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="front">Bring to Front</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="back">Send to Back</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="layer" data-destination-layer="tokens">Move to Token</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="layer" data-destination-layer="map">Move to Map</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="layer" data-destination-layer="sea-master">Move to Sea Master</button>
+            <button type="button" role="menuitem" tabindex="-1" data-piece-action="delete">Delete</button>
+          </div>
+          <form class="board-indicator-value-editor" aria-label="Edit indicator value" hidden>
+            <label data-indicator-value-label for="board-indicator-reading"></label>
+            <div class="board-indicator-value-actions">
+              <input id="board-indicator-reading" name="expression" type="text" maxlength="24" required
+                autocomplete="off" spellcheck="false" aria-describedby="board-indicator-adjustment-hint">
+              <button type="submit" class="board-button">Apply</button>
+            </div>
+            <p class="board-hint" id="board-indicator-adjustment-hint">Type a value, or adjust with +5 or -3.</p>
+            <p class="board-indicator-value-notice" role="status"></p>
+            <p class="board-indicator-value-error" role="alert"></p>
+          </form>
+        </div>
+        <aside id="board-panel" class="board-sidebar" aria-label="Board panel">
+          <div class="board-sidebar-tabs" role="tablist" aria-label="Board panel">
+            <button type="button" id="board-chat-tab" role="tab" aria-selected="true" aria-controls="board-chat-panel">Chat</button>
+            <button type="button" id="board-tokens-tab" role="tab" aria-selected="false" aria-controls="board-tokens-panel" tabindex="-1">Tokens/Images</button>
+            <button type="button" id="board-turn-order-tab" role="tab" aria-selected="false" aria-controls="board-turn-order-panel" tabindex="-1">Turn Order</button>
+            <button type="button" id="board-compendium-tab" role="tab" aria-selected="false" aria-controls="board-compendium-panel" tabindex="-1">Compendium</button>
+            <button type="button" id="board-ship-combat-tab" role="tab" aria-selected="false" aria-controls="board-ship-combat-panel" tabindex="-1">Ship Combat</button>
+          </div>
+          <section id="board-compendium-panel" class="board-compendium" role="tabpanel" aria-labelledby="board-compendium-tab" hidden>
+            <div class="board-compendium-tools board-control-stack">
+              <div class="board-compendium-views" role="group" aria-label="Compendium view">
+                <button type="button" class="board-button" data-compendium-favorites aria-pressed="false" disabled>Favorites</button>
+                <button type="button" class="board-button" data-compendium-full aria-pressed="true" disabled>Full Compendium</button>
+              </div>
+              <label>Find a section
+                <input type="search" data-compendium-search placeholder="Search the compendium" aria-controls="board-compendium-matches" disabled>
+              </label>
+              <div id="board-compendium-matches" class="board-compendium-matches" data-compendium-matches aria-label="Matching sections and entries" hidden></div>
+            </div>
+            <div class="board-compendium-scroll">
+              <p class="board-hint" data-compendium-status role="status"></p>
+              <button type="button" class="board-button" data-compendium-retry hidden>Retry</button>
+              <div data-compendium-content></div>
+            </div>
+          </section>
+          <section id="board-turn-order-panel" class="board-turn-order" role="tabpanel" aria-labelledby="board-turn-order-tab" hidden>
+            <p class="board-hint" data-turn-order-status role="status">No turns yet.</p>
+            <ol class="board-turn-list" data-turn-list aria-label="Turn order" tabindex="0"></ol>
+            <div class="board-turn-controls" data-turn-controls hidden>
+              <div class="board-turn-navigation">
+                <button type="button" class="board-button" data-turn-direction="-1" disabled>Previous</button>
+                <button type="button" class="board-button" data-turn-direction="1" disabled>Next Turn</button>
+              </div>
+              <form class="board-tools board-control-stack" data-custom-turn>
+                <div class="board-turn-fields">
+                  <label>Custom title <input type="text" name="title" maxlength="80" required></label>
+                  <label>Initiative <input type="number" name="value" step="any" required></label>
+                </div>
+                <button type="submit" class="board-button">Add Custom Turn</button>
+              </form>
+            </div>
+          </section>
+          <section id="board-ship-combat-panel" class="board-ship-combat" role="tabpanel" aria-labelledby="board-ship-combat-tab" tabindex="0" hidden>
+            <p role="alert" class="character-error" data-ship-combat-error></p>
+            <div data-ship-combat-content></div>
+          </section>
+          <section id="board-tokens-panel" class="board-roster" role="tabpanel" aria-labelledby="board-tokens-tab" tabindex="0" hidden>
+            <label class="board-roster-search">
+              Search tokens
+              <input type="search" placeholder="Characters, NPCs, or folders" data-token-search>
+            </label>
+            <div class="board-roster-actions" data-board-folder-controls hidden>
+              <button type="button" class="board-button" data-board-new-folder aria-haspopup="dialog">New Folder</button>
+            </div>
+            <p class="board-hint" data-roster-hint></p>
+            <div class="board-roster-list" data-token-roster>
+              <div class="folder-drop-root" data-folder-drop-root hidden>Drop here to move to the top level</div>
+              <div class="board-roster-folders" data-board-folders></div>
+              <section data-roster-kind="character" hidden>
+                <h3>Characters</h3>
+                <ul></ul>
+              </section>
+              <section data-roster-kind="npc" hidden>
+                <h3>NPCs</h3>
+                <ul></ul>
+              </section>
+              <section class="board-image-library" data-board-image-library hidden>
+                <h3>Images</h3>
+                <label class="board-control-stack">Upload image
+                  <input type="file" accept="image/png,image/jpeg,image/webp" data-board-image-upload>
+                </label>
+                <p class="board-hint">Drag an image onto the selected layer, or click its name to place it in the center of your view.</p>
+                <ul data-board-image-list></ul>
+              </section>
+            </div>
+          </section>
+          <section id="board-chat-panel" class="board-chat" role="tabpanel" aria-labelledby="board-chat-tab">
+            <div class="board-chat-history-control" data-chat-history-control hidden>
+              <button type="button" class="board-button" data-open-chat-history aria-haspopup="dialog">History</button>
+            </div>
+            <div class="board-chat-history" role="log" aria-label="Campaign chat messages" tabindex="0">
+              <p class="board-hint" data-chat-empty>No messages yet.</p>
+              <ol data-chat-messages></ol>
+            </div>
+            <form class="board-chat-form" data-chat-form>
+              <textarea name="message" aria-label="Message" placeholder="Message the crew or /w to whisper" rows="2" maxlength="1000" required disabled></textarea>
+              <button class="board-button board-send" disabled>Send</button>
+              <small class="board-chat-status" data-chat-status role="status"></small>
+            </form>
+          </section>
+        </aside>
+      </div>
+      <dialog class="board-condition-dialog" data-token-conditions aria-labelledby="board-condition-title">
+        <div class="board-tools board-control-stack">
+          <div class="board-chat-archive-header">
+            <h2 id="board-condition-title">Conditions</h2>
+            <button type="button" class="board-button" data-close-token-conditions>Close</button>
+          </div>
+          <p data-condition-token></p>
+          <ul class="board-condition-list" data-active-conditions></ul>
+          <form class="board-control-stack">
+            <fieldset class="board-control-stack">
+              <legend data-condition-operation>Add a condition</legend>
+              <label data-condition-select>Condition <select name="condition" required></select></label>
+              <label data-condition-stacks hidden>Stacks <input name="stacks" type="number" min="1" step="1" value="1"></label>
+              <label data-condition-source hidden>Source <input name="source" type="text" maxlength="160"></label>
+              <div class="board-damage-actions">
+                <button type="button" class="board-button" data-cancel-condition-edit hidden>Cancel Edit</button>
+                <button type="submit" class="board-button">Add Condition</button>
+              </div>
+            </fieldset>
+            <p class="character-error" role="alert"></p>
+          </form>
+        </div>
+      </dialog>
+      <dialog class="board-chat-archive" data-chat-archive aria-labelledby="board-chat-archive-title">
+        <header class="board-chat-archive-header">
+          <h2 id="board-chat-archive-title">Chat History</h2>
+          <button type="button" class="board-button" data-close-chat-history autofocus>Close</button>
+        </header>
+        <div class="board-chat-history" data-chat-archive-scroll tabindex="0" aria-label="Older chat messages">
+          <button type="button" class="board-button" data-chat-archive-older hidden>Load older messages</button>
+          <p class="board-hint" data-chat-archive-status role="status"></p>
+          <ol data-chat-archive-messages></ol>
+        </div>
+      </dialog>
+      <dialog class="board-turn-edit-dialog" data-turn-edit aria-labelledby="board-turn-edit-title">
+        <form class="board-tools board-control-stack">
+          <h2 id="board-turn-edit-title">Edit Turn</h2>
+          <p data-turn-edit-name></p>
+          <label>Position <input type="number" name="position" min="1" step="1" autofocus></label>
+          <label>Initiative <input type="number" name="value" step="any" required></label>
+          <p class="board-hint">Enter a position to move this turn directly. Leave it blank to reposition by initiative when you change the value.</p>
+          <p class="character-error" data-turn-edit-error role="alert"></p>
+          <div class="board-turn-edit-actions">
+            <button type="button" class="board-button" data-turn-edit-cancel>Cancel</button>
+            <button type="submit" class="board-button">Save</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog class="board-damage-dialog" data-damage-dialog aria-labelledby="board-damage-dialog-title">
+        <form class="board-control-stack">
+          <h2 id="board-damage-dialog-title">Take Damage</h2>
+          <p data-damage-target></p>
+          <p data-damage-incoming></p>
+          <fieldset class="board-control-stack board-damage-options" data-damage-options>
+            <legend>Defense</legend>
+            <div class="board-damage-modes">
+              <label class="board-check-label"><input name="defense" type="radio" value="dodge" checked> Dodge</label>
+              <label class="board-check-label"><input name="defense" type="radio" value="brace"> Brace</label>
+              <label class="board-check-label"><input name="defense" type="radio" value="parry"> Parry</label>
+            </div>
+            <label data-parry-weapon-field hidden>Parry weapon <select name="parryWeapon" disabled></select></label>
+            <label class="board-check-label"><input name="armorPiercing" type="checkbox"> Armor Piercing</label>
+          </fieldset>
+          <p class="board-hint" data-damage-defense-cost hidden></p>
+          <p class="board-hint board-damage-warning" data-damage-defense-warning role="status" hidden></p>
+          <p class="board-hint">Damage after Toughness and any headshot multiplier spends Endurance first, then Health.</p>
+          <p class="character-error" data-damage-error role="alert"></p>
+          <div class="board-damage-actions">
+            <button class="board-button" type="button" data-damage-cancel autofocus>Cancel</button>
+            <button class="board-button" type="submit" data-damage-confirm>Apply Damage</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+  </template>
+  <template id="campaign-assignment-picker">
+    <dialog class="campaign-assignment-dialog">
+      <header class="character-dialog-header">
+        <h2></h2>
+        <div class="character-actions">
+          <button type="button" data-close-picker autofocus>Cancel</button>
+        </div>
+      </header>
+      <p class="character-status" role="status" data-picker-status></p>
+      <p class="character-error" role="alert" data-picker-error></p>
+      <form hidden>
+        <fieldset class="campaign-assignment-picker">
+          <legend></legend>
+          <div data-picker-choices></div>
+        </fieldset>
+        <div class="character-actions"><button disabled></button></div>
+      </form>
+      <p class="campaign-character-help" hidden>To add a local save, move it to Cloud Saves in <a href="/projects/PirateCharacterSheet">Characters</a>.</p>
+    </dialog>
   </template>
   <template id="character-library">
     <section class="character-library" aria-labelledby="characters-title">

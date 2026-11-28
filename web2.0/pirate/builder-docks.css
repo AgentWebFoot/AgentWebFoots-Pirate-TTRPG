@@ -1,0 +1,105 @@
+.builder-library-dock {
+  position: fixed;
+  left: 12px;
+  top: 78px;
+  bottom: 24px;
+  z-index: 120;
+  width: min(320px, calc(100vw - 84px));
+  pointer-events: none;
+}
+
+.builder-library-toggle, .builder-library-panel { box-sizing: border-box; pointer-events: auto; }
+
+.builder-library-toggle {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid rgba(217, 187, 121, 0.32);
+  border-radius: 0 10px 10px 0;
+  background: rgba(33, 22, 13, 0.96);
+  color: var(--text-main, #f6edd7);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 14px 28px rgba(29, 20, 13, 0.28);
+}
+
+.builder-library-panel {
+  position: absolute;
+  inset: 0;
+  padding: 18px;
+  border: 1px solid var(--border, rgba(217, 187, 121, 0.35));
+  border-radius: 0 12px 12px 0;
+  background: rgba(33, 22, 13, 0.98);
+  box-shadow: 0 20px 48px rgba(29, 20, 13, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transform: translateX(calc(-100% - 24px));
+  transition: transform 180ms ease;
+}
+
+.builder-library-dock.is-open .builder-library-panel { transform: translateX(0); }
+
+.builder-action-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  max-width: calc(100% - 36px);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.builder-action-message {
+  max-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid rgba(217, 187, 121, 0.24);
+  border-radius: 8px;
+  background: rgba(33, 22, 13, 0.96);
+  color: var(--text-main, #f6edd7);
+  font-size: 0.72rem;
+  text-align: right;
+}
+
+.builder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(217, 187, 121, 0.24);
+  border-radius: 10px;
+  background: rgba(33, 22, 13, 0.94);
+  box-shadow: 0 14px 28px rgba(29, 20, 13, 0.28);
+}
+
+.builder-action-button {
+  min-height: 34px;
+  padding: 8px 12px;
+  border: 1px solid rgba(217, 187, 121, 0.3);
+  border-radius: 8px;
+  background: rgba(47, 36, 23, 0.96);
+  color: var(--text-main, #f6edd7);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.builder-action-button[aria-pressed="true"] {
+  background: rgba(217, 187, 121, 0.18);
+  border-color: rgba(217, 187, 121, 0.46);
+}
+
+@media (max-width: 960px) {
+  .builder-library-dock { top: 66px; bottom: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .builder-library-panel { transition: none; }
+}

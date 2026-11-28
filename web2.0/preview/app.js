@@ -1,5 +1,8 @@
-import { mountCompendium } from "/compendium/browser/index.js";
+import { mountPirateCompendium } from "/equipment-compendium.js";
 import { characterEditorUrl, migrateLocalCharacters, mountCharacterLibrary } from "/character-library.js";
+import { campaignIdPattern, campaignPage, campaignSheetFrameUrl, campaignUrl, mountCampaigns } from "/campaigns.js";
+import { mountCampaignBoard } from "/campaign-board.js";
+import { mountShipBuilder, shipPage } from "/ships.js";
 import { characterSlotPattern } from "/games/PirateSystem/character-files.js";
 import { migrateLocalExpansions } from "/games/PirateSystem/expansion-saves.js";
 
@@ -30,8 +33,32 @@ const path = window.location.pathname.toLowerCase();
 const onCompendium = path === "/" || path === "/projects/piratecompendium";
 container.classList.toggle("compendium-page", onCompendium);
 const onCharacters = path === "/projects/piratecharactersheet";
+const onShips = path === shipPage.toLowerCase();
+const onCampaigns = path === campaignPage.toLowerCase();
 const characterPath = "/projects/PirateCharacterSheet";
 const characterParams = new URLSearchParams(window.location.search);
+const shipCampaign = onShips ? characterParams.get("campaign") : null;
+const campaignId = characterParams.get("id");
+const campaignSheet = characterParams.get("sheet");
+const campaignNpc = characterParams.get("npc");
+const campaignInvite = new URLSearchParams(window.location.hash.slice(1)).get("invite");
+const openCampaignSheet = onCampaigns && campaignInvite === null
+  && campaignIdPattern.test(campaignId) && campaignIdPattern.test(campaignSheet);
+const openCampaignNpc = onCampaigns && campaignInvite === null && !openCampaignSheet
+  && campaignIdPattern.test(campaignId) && campaignIdPattern.test(campaignNpc);
+const openCampaignTool = openCampaignSheet || openCampaignNpc;
+const onBoard = onCampaigns && campaignInvite === null && !openCampaignTool
+  && characterParams.get("board") === "1" && campaignIdPattern.test(campaignId);
+if (onBoard) {
+  document.body.classList.add("on-campaign-board");
+  document.querySelector(".simulator details").open = false;
+}
+if (onCampaigns) {
+  window.addEventListener("hashchange", () => {
+    const invite = new URLSearchParams(window.location.hash.slice(1)).get("invite");
+    if (invite !== campaignInvite) window.location.reload();
+  });
+}
 let requestedSlot = characterParams.get("slot");
 let useLocalSave = characterParams.get("storage") === "local";
 const openEditor = onCharacters && characterSlotPattern.test(requestedSlot);
@@ -40,8 +67,16 @@ if (openEditor) {
   back.href = characterPath;
   back.setAttribute("aria-label", "Back to Characters");
 }
+if (shipCampaign) {
+  back.href = campaignUrl(shipCampaign);
+  back.setAttribute("aria-label", "Back to Campaign");
+}
+if (onCampaigns && (campaignId !== null || campaignInvite !== null)) {
+  back.href = openCampaignTool || onBoard ? campaignUrl(campaignId) : campaignPage;
+  back.setAttribute("aria-label", openCampaignTool || onBoard ? "Back to Campaign" : "Back to Campaigns");
+}
 
-if (openEditor) {
+if (openEditor || openCampaignSheet) {
   window.addEventListener("message", event => {
     if (event.origin !== window.location.origin || event.source !== container.querySelector("iframe")?.contentWindow) return;
     if (event.data?.type === "pirate-character-sheet-theme") {
@@ -52,6 +87,7 @@ if (openEditor) {
 let active = defaultAccount;
 let saved = [];
 let compendium;
+let closeCampaignView;
 
 function restoreAccount() {
   try {
@@ -61,7 +97,7 @@ function restoreAccount() {
   }
 }
 
-async function request(path, { account, body, file, signal, headers: extraHeaders, method = file || body !== undefined ? "POST" : "GET" } = {}) {
+async function request(path, { account, body, file, signal, raw, headers: extraHeaders, method = file || body !== undefined ? "POST" : "GET" } = {}) {
   const headers = { ...extraHeaders };
   if (account) {
     headers["X-Preview-Username"] = encodeURIComponent(account.username);
@@ -79,13 +115,14 @@ async function request(path, { account, body, file, signal, headers: extraHeader
     body: file ?? JSON.stringify(body),
     signal,
   });
-  const data = await response.json();
+  if (raw && response.ok) return response;
   if (!response.ok) {
-    const error = new Error(data.error ?? data.message);
+    const data = await response.json().catch(() => null);
+    const error = new Error(data?.error ?? data?.message ?? `Request failed (${response.status}).`);
     error.status = response.status;
     throw error;
   }
-  return data;
+  return response.json();
 }
 
 const selectedAccount = () => saved.find(account => account.key === picker.value);
@@ -144,6 +181,8 @@ async function apply(account) {
   }
   renderAccountActions();
   compendium?.destroy();
+  closeCampaignView?.();
+  closeCampaignView = undefined;
   if (keepEditor) editor.inert = true;
   else container.replaceChildren();
   migrationStatus.textContent = migrationError.textContent = "";
@@ -190,7 +229,7 @@ async function apply(account) {
     return;
   }
   if (preview) {
-    compendium = mountCompendium(container, preview.configuration, {
+    compendium = mountPirateCompendium(container, preview.configuration, {
       title: "Pirate TTRPG Compendium",
       routing: true,
       stylesheets: ["/compendium-theme.css"],
@@ -204,15 +243,28 @@ async function apply(account) {
       cloud: next.canUseCloudSharing,
       request: accountRequest,
     });
-  } else if (tools.has(path)) {
-    const [title, file] = tools.get(path);
+  } else if (onShips) {
+    await mountShipBuilder(container, { account: next, campaign: shipCampaign, shipId: characterParams.get("ship"), request: accountRequest });
+  } else if (onBoard) {
+    closeCampaignView = mountCampaignBoard(container, { request: accountRequest, id: campaignId, role: next.pirateRole });
+  } else if (onCampaigns && !openCampaignTool) {
+    closeCampaignView = await mountCampaigns(container, { account: next, request: accountRequest, id: campaignId, token: campaignInvite });
+  } else if (tools.has(path) || openCampaignTool) {
     const frame = document.createElement("iframe");
     frame.className = "pirate-tool";
-    frame.title = `Pirate ${title}`;
-    const params = new URLSearchParams({ apiUrl: window.location.origin, role: next.pirateRole });
-    if (openEditor) params.set("slot", requestedSlot);
-    if (openEditor && useLocalSave) params.set("storage", "local");
-    frame.src = `/games/PirateSystem/${file}?${params}`;
+    if (openCampaignTool) {
+      frame.title = openCampaignNpc ? "Campaign NPC" : "Campaign character sheet";
+      frame.src = campaignSheetFrameUrl(campaignId, openCampaignNpc
+        ? { type: "npc", id: campaignNpc }
+        : { type: "character", id: campaignSheet }, next.pirateRole);
+    } else {
+      const [title, file] = tools.get(path);
+      frame.title = `Pirate ${title}`;
+      const params = new URLSearchParams({ apiUrl: window.location.origin, role: next.pirateRole });
+      if (openEditor) params.set("slot", requestedSlot);
+      if (openEditor && useLocalSave) params.set("storage", "local");
+      frame.src = `/games/PirateSystem/${file}?${params}`;
+    }
     container.append(frame);
   } else {
     renderPirateHome(next);

@@ -19,7 +19,7 @@
   window.fetch = (input, options) => {
     const request = new Request(input instanceof Request ? input : new URL(input, document.baseURI), options);
     const url = new URL(request.url);
-    if (url.origin === window.location.origin && /^\/pirate-(?:system|character-sheet|homebrew)\//.test(url.pathname)) {
+    if (url.origin === window.location.origin && /^\/pirate-(?:system|character-sheet|homebrew|campaigns)\//.test(url.pathname)) {
       request.headers.set("X-Preview-Username", encodeURIComponent(account.username));
       request.headers.set("X-Preview-Role", account.role);
     }

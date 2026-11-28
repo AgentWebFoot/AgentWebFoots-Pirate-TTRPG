@@ -221,6 +221,7 @@ export function mountCharacterLibrary(container, { cloud, request }) {
       detail.textContent = [
         Number.isInteger(character.currentLevel) ? `Level ${character.currentLevel}` : "",
         character.crew.trim(),
+        character.campaignAssigned ? "Assigned to a campaign" : "",
         updated && Number.isFinite(updated.getTime()) ? `Saved ${dateFormat.format(updated)}` : "",
       ].filter(Boolean).join(" · ");
       const actions = document.createElement("div");
@@ -241,8 +242,9 @@ export function mountCharacterLibrary(container, { cloud, request }) {
       remove.textContent = "Delete";
       remove.setAttribute("aria-label", `Delete ${name}`);
       remove.addEventListener("click", () => confirmAction("Delete character?",
-        character.shareOwner ? `Delete “${name}” and end sharing? Everyone else will keep their own cloud copy.`
-          : `Delete “${name}”? This cannot be undone.`,
+        (character.shareOwner ? `Delete “${name}” and end sharing? Manual share recipients will keep their own cloud copy.`
+          : `Delete “${name}”? This cannot be undone.`)
+          + (character.campaignAssigned ? " This removes the character from every campaign roster." : ""),
         "Delete", async () => {
           if (fromCloud) {
             const headers = character.shareOwner ? { "X-End-Pirate-Sharing": "true" } : undefined;
@@ -281,7 +283,8 @@ export function mountCharacterLibrary(container, { cloud, request }) {
           unshare.textContent = "Unshare";
           unshare.setAttribute("aria-label", `Unshare ${name}`);
           unshare.addEventListener("click", () => confirmAction("Unshare character?",
-            `End sharing for “${name}”? Everyone will keep their own cloud copy of the latest saved version.`,
+            `End manual sharing for “${name}”? Manual share recipients will keep their own cloud copy of the latest saved version.`
+              + (character.campaignAssigned ? " Campaign assignments stay active." : ""),
             "Unshare", async () => {
               await request(`${sharePath}/unshare`, { body: { slot } });
               await render(true);
@@ -305,9 +308,11 @@ export function mountCharacterLibrary(container, { cloud, request }) {
           }
         };
         move.addEventListener("click", () => {
-          if (character.shareOwner) {
+          if (character.shareOwner || character.campaignAssigned) {
             confirmAction("Move shared character?",
-              `Move “${name}” to this browser and end sharing? Everyone else will keep their own cloud copy.`,
+              `Move “${name}” to this browser?`
+                + (character.shareOwner ? " This ends manual sharing. Recipients will keep their own cloud copy." : "")
+                + (character.campaignAssigned ? " This removes the character from every campaign roster." : ""),
               "Move to Local", moveSave);
           } else run(moveSave);
         });

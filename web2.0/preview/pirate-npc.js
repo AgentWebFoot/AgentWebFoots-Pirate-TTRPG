@@ -70,9 +70,11 @@ function sanitizePirateNpcSavedWeapon(rawWeapon) {
   };
 }
 
-function sanitizePirateNpcSnapshot(rawNpc) {
+export const npcSummary = npc => ({ name: npc.name, npcType: npc.npcType, difficulty: npc.difficulty });
+
+export function validateNpcSnapshot(rawNpc) {
   if (!rawNpc || typeof rawNpc !== 'object' || Array.isArray(rawNpc)) {
-    return null;
+    throw new TypeError('Provide a named NPC up to 200,000 characters.');
   }
 
   const snapshot = JSON.parse(JSON.stringify(rawNpc));
@@ -80,10 +82,9 @@ function sanitizePirateNpcSnapshot(rawNpc) {
   snapshot.difficulty = String(snapshot.difficulty || '').trim();
   snapshot.npcType = String(snapshot.npcType || '').trim();
 
-  if (!snapshot.name) {
-    return null;
+  if (!snapshot.name || JSON.stringify(snapshot).length > 200_000) {
+    throw new TypeError('Provide a named NPC up to 200,000 characters.');
   }
-
   return snapshot;
 }
 
@@ -100,8 +101,7 @@ export function addNpcAbility(library, payload) {
 }
 
 export function saveNpc(library, payload) {
-  const npc = sanitizePirateNpcSnapshot(payload?.npc);
-  if (!npc || JSON.stringify(npc).length > 200_000) throw new TypeError('Provide a named NPC up to 200,000 characters.');
+  const npc = validateNpcSnapshot(payload?.npc);
   function upsert(entries, entry) {
     const index = entries.findIndex(item => item.name.trim().toLowerCase() === entry.name.toLowerCase());
     if (index === -1) entries.push(entry);

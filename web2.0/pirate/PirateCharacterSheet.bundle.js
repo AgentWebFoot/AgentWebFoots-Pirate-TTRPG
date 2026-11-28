@@ -1,4 +1,10 @@
-import { characterSlotPattern, withLocalCharacterSaves } from "./character-files.js";
+import {
+  bleedingDamage, characterProtection, characterResourceMaxima, characterSlotPattern, characterStats as stats, defenseEnduranceCost,
+  resolveIncomingDamage, typedToughness, withLocalCharacterSaves,
+} from "./character-files.js";
+
+import { createSheetChatPoster, ShareAbilityButton, ShareConditionButton, SheetAttackDialog, SheetInitiativeButton, SheetRollDialog, usePerformAction } from "./campaign-sheet-chat.js";
+import { conditionEntries, conditionIconHref, conditionStacks, maxConditionStacks } from "./conditions.js";
 
 // Pirate Character Sheet runtime.
 // This is the actual app code the browser executes.
@@ -9,14 +15,6 @@ import { characterSlotPattern, withLocalCharacterSaves } from "./character-files
 // 4. App state and derived calculations
 
 // Core stat/skill map. These drive most derived totals across the sheet.
-const stats = {
-  Brawn: ["Rigging", "Lifting", "Pinning", "Swimming"],
-  Finesse: ["Acrobatics", "Skulduggery", "Sneaking"],
-  Grit: ["Nausea", "Resilience", "Tolerance"],
-  Awareness: ["Fishing", "Investigation", "Intuition", "Tracking"],
-  Brains: ["History", "Learning", "Tinkering"],
-  Swagger: ["Infamy", "Influence", "Negotiation"]
-};
 const SKILL_TO_STAT = {};
 Object.entries(stats).forEach(([stat, skills]) => {
   skills.forEach(skill => {
@@ -160,8 +158,8 @@ function getSelectionCategoryStateKey(className, categoryKey) {
   return `${className}::${categoryKey}`;
 }
 
-function AbilityCard({ ability, costs = [], selection }) {
-  const h = React.createElement;
+function AbilityCard({ ability, costs = [], selection, action }) {
+  const h = sheetElement;
   const title = selection ? h("label", { className: "ability-choice" },
     h("input", {
       type: "checkbox",
@@ -170,14 +168,16 @@ function AbilityCard({ ability, costs = [], selection }) {
       onChange: selection.onChange
     }),
     h("span", null, ability.name)) : ability.name;
-  const metadata = [ability.class, ability.rank == null ? "" : `Rank ${ability.rank}`].filter(Boolean);
+  const metadata = [ability.class, ability.rank == null ? "" : `Rank ${ability.rank}`].filter(Boolean).join(" · ");
   const shownCosts = costs.filter(([, value]) => value != null && value !== "");
   return h("li", {
     className: "ability-card",
     "data-selected": selection?.checked || undefined
   },
-  h(selection ? "h6" : "h5", { className: "ability-title" }, title),
-  metadata.length > 0 && h("p", { className: "ability-metadata" }, metadata.join(" · ")),
+  h("div", { className: "ability-card-header" },
+    h(selection ? "h6" : "h5", { className: "ability-title" }, title),
+    COMPACT_VIEW && h(ShareAbilityButton, { ability, metadata, costs: shownCosts, post: postSheetChat, action })),
+  metadata && h("p", { className: "ability-metadata" }, metadata),
   shownCosts.length > 0 && h("dl", { className: "ability-costs" },
     shownCosts.map(([label, value]) => h("div", { key: label },
       h("dt", null, label), h("dd", null, value)))),
@@ -185,13 +185,13 @@ function AbilityCard({ ability, costs = [], selection }) {
 }
 
 function RecordFacts({ facts }) {
-  const h = React.createElement;
+  const h = sheetElement;
   return h("dl", { className: "record-facts" }, facts.map(([label, value]) =>
     h("div", { key: label }, h("dt", null, label), h("dd", null, value))));
 }
 
 function RecordOrder({ name, index, count, onMove }) {
-  const h = React.createElement;
+  const h = sheetElement;
   return h("div", { className: "record-order" },
     h("button", {
       type: "button",
@@ -208,6 +208,7 @@ function RecordOrder({ name, index, count, onMove }) {
 }
 
 function CharacterAbilities({
+  action,
   classCounts,
   sortBy,
   setSortBy,
@@ -222,7 +223,7 @@ function CharacterAbilities({
   hideUnselectedSelectionAbilities,
   setHideUnselectedSelectionAbilities
 }) {
-  const h = React.createElement;
+  const h = sheetElement;
   const ranks = Object.entries(classCounts);
   return h("div", { className: "character-abilities" },
     h("section", null, h("h3", null, "Class Ranks"), ranks.length > 0
@@ -235,13 +236,14 @@ function CharacterAbilities({
         h("div", { className: "ability-section-header" },
           h("h4", null, "Action Abilities"),
           h("label", { className: "ability-control" }, "Sort actions",
-            h("select", { value: sortBy, onChange: event => setSortBy(event.target.value) },
+            h("select", { viewControl: true, value: sortBy, onChange: event => setSortBy(event.target.value) },
               h("option", { value: "rank" }, "By Rank"),
               h("option", { value: "cost" }, "By Cost")))),
         sortedActionAbilities.length ? h("ul", { className: "ability-grid" },
           sortedActionAbilities.map((ability, index) => h(AbilityCard, {
             key: `${getSelectionAbilityKey(ability)}-${index}`,
             ability,
+            action,
             costs: [["Action Cost", ability.actionCost], ["Endurance", ability.enduranceCost]]
           }))) : h("p", { className: "ability-empty" }, "No action abilities.")),
       h("section", null,
@@ -257,6 +259,7 @@ function CharacterAbilities({
           h("label", { className: "ability-control" }, h("input", {
             type: "checkbox",
             checked: hideUnselectedSelectionAbilities,
+            viewControl: true,
             onChange: event => setHideUnselectedSelectionAbilities(event.target.checked)
           }), "Hide unselected")),
         selectionAbilitiesByClass.map(({ className, availableCount, abilities }) => {
@@ -289,7 +292,8 @@ function CharacterAbilities({
               visibleAbilities.map((ability, index) => h(AbilityCard, {
                 key: `${getSelectionAbilityKey(ability)}-${index}`,
                 ability,
-                costs: [["Cost", ability.cost ?? ability.actionCost ?? 0]],
+                action: isKnown(ability) ? action : null,
+                costs: [["Cost", ability.cost ?? ability.actionCost ?? 0], ["Endurance", ability.enduranceCost]],
                 selection: {
                   checked: isKnown(ability),
                   disabled: !isKnown(ability) && selectedCount >= availableCount,
@@ -318,6 +322,7 @@ const DAMAGE_TYPE_OPTIONS = ["Physical", "Holy", "Unholy", "Bleeding", "Fire", "
 // MainPage renders the center content area: tabbed rules sections, weapons,
 // abilities, inventory, conditions, background, and expansion utilities.
 function MainPage({
+  tokenArtwork,
   finalStats,
   classCounts,
   skillTotals,
@@ -339,6 +344,8 @@ function MainPage({
   setSettings,
   conditions,
   activeConditions,
+  conditionsBusy,
+  conditionError,
   conditionChoice,
   setConditionChoice,
   addCondition,
@@ -383,44 +390,29 @@ function MainPage({
   removeExpansion,
   exportExpansions
 }) {
+  const [crewTab, setCrewTab] = React.useState("stats");
   const [activeTab, setActiveTab] = React.useState("class");
   const [hideUnselectedSelectionAbilities, setHideUnselectedSelectionAbilities] = React.useState(false);
   const [attackDialog, setAttackDialog] = React.useState(null);
-  const [attackShotType, setAttackShotType] = React.useState("body");
-  const [overrideAttackEnduranceCost, setOverrideAttackEnduranceCost] = React.useState(false);
-  const [customAttackEnduranceCost, setCustomAttackEnduranceCost] = React.useState(0);
+  const [rollDialog, setRollDialog] = React.useState(null);
+  const editable = React.useContext(CampaignEditing);
+  const action = usePerformAction({ post: postSheetChat, endurance: Number(endurance), minEndurance: Number(minEndurance), onPerformed: setEndurance });
   const initiative = settings.initiativeOverride ?? finalStats.Brains + finalStats.Finesse;
+  function rollButton(check, label, value) {
+    return COMPACT_VIEW && React.createElement("button", {
+      type: "button", className: "characterCheckRoll", "aria-label": `Roll ${label}`, "aria-haspopup": "dialog",
+      onClick: () => setRollDialog({ check, label, modifier: Number.isFinite(value) ? value : 0 }),
+    }, "Roll");
+  }
   function getWeaponAttackBonus(weapon) {
-    const statBonus = Math.max(...weapon.attackStats.map(stat => finalStats[stat]));
+    const statValues = weapon.attackStats.map(stat => finalStats[stat]).filter(Number.isFinite);
+    const statBonus = statValues.length ? Math.max(...statValues) : 0;
     const classBonus = Math.max(0, ...weapon.type.map(type => {
       const classVal = weaponTypeBonuses[type] || 0;
       const overrideVal = settings.weaponTypeOverrides?.[type];
       return overrideVal !== null && overrideVal !== undefined ? overrideVal : classVal;
     }));
     return statBonus + classBonus;
-  }
-  function openAttackDialog(weapon, attackBonus) {
-    const enduranceCost = Number(weapon.enduranceCost) || 0;
-    setAttackDialog({
-      weapon,
-      attackBonus
-    });
-    setAttackShotType("body");
-    setOverrideAttackEnduranceCost(false);
-    setCustomAttackEnduranceCost(enduranceCost);
-  }
-  function closeAttackDialog() {
-    setAttackDialog(null);
-    setAttackShotType("body");
-    setOverrideAttackEnduranceCost(false);
-    setCustomAttackEnduranceCost(0);
-  }
-  function confirmAttack() {
-    if (!attackDialog) return;
-    const defaultEnduranceCost = Number(attackDialog.weapon.enduranceCost) || 0;
-    const enduranceCost = overrideAttackEnduranceCost ? customAttackEnduranceCost : defaultEnduranceCost;
-    setEndurance(prev => Math.max(minEndurance, Math.min(prev - enduranceCost, maxEndurance)));
-    closeAttackDialog();
   }
   function renderBackgroundJournal() {
     return React.createElement("div", {
@@ -429,7 +421,7 @@ function MainPage({
       className: "background-section"
     }, React.createElement("h4", null, "Identity"), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Age"), React.createElement("input", {
+    }, React.createElement("label", null, "Age"), sheetElement("input", {
       placeholder: "Age",
       value: background.age,
       onChange: e => setBackground(p => ({
@@ -438,7 +430,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Gender"), React.createElement("input", {
+    }, React.createElement("label", null, "Gender"), sheetElement("input", {
       placeholder: "Gender",
       value: background.gender,
       onChange: e => setBackground(p => ({
@@ -447,7 +439,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Race"), React.createElement("input", {
+    }, React.createElement("label", null, "Race"), sheetElement("input", {
       placeholder: "Race",
       value: background.race,
       onChange: e => setBackground(p => ({
@@ -456,7 +448,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Country"), React.createElement("input", {
+    }, React.createElement("label", null, "Country"), sheetElement("input", {
       placeholder: "Country",
       value: background.country,
       onChange: e => setBackground(p => ({
@@ -465,7 +457,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Religion"), React.createElement("input", {
+    }, React.createElement("label", null, "Religion"), sheetElement("input", {
       placeholder: "Religion",
       value: background.religion,
       onChange: e => setBackground(p => ({
@@ -476,7 +468,7 @@ function MainPage({
       className: "background-section"
     }, React.createElement("h4", null, "Physical"), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Height"), React.createElement("input", {
+    }, React.createElement("label", null, "Height"), sheetElement("input", {
       placeholder: "Height",
       value: background.height,
       onChange: e => setBackground(p => ({
@@ -485,7 +477,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Weight"), React.createElement("input", {
+    }, React.createElement("label", null, "Weight"), sheetElement("input", {
       placeholder: "Weight",
       value: background.weight,
       onChange: e => setBackground(p => ({
@@ -494,7 +486,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Eye Color"), React.createElement("input", {
+    }, React.createElement("label", null, "Eye Color"), sheetElement("input", {
       placeholder: "Eye Color",
       value: background.eyeColor,
       onChange: e => setBackground(p => ({
@@ -503,7 +495,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Hair Color"), React.createElement("input", {
+    }, React.createElement("label", null, "Hair Color"), sheetElement("input", {
       placeholder: "Hair Color",
       value: background.hairColor,
       onChange: e => setBackground(p => ({
@@ -512,7 +504,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Distinguishing Features"), React.createElement("textarea", {
+    }, React.createElement("label", null, "Distinguishing Features"), sheetElement("textarea", {
       placeholder: "Distinguishing Features",
       value: background.features,
       onChange: e => setBackground(p => ({
@@ -523,7 +515,7 @@ function MainPage({
       className: "background-section"
     }, React.createElement("h4", null, "Background"), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Former Crews"), React.createElement("input", {
+    }, React.createElement("label", null, "Former Crews"), sheetElement("input", {
       placeholder: "Former Crews",
       value: background.formerCrews,
       onChange: e => setBackground(p => ({
@@ -532,7 +524,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Occupation"), React.createElement("input", {
+    }, React.createElement("label", null, "Occupation"), sheetElement("input", {
       placeholder: "Occupation",
       value: background.occupation,
       onChange: e => setBackground(p => ({
@@ -541,7 +533,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Reputation"), React.createElement("input", {
+    }, React.createElement("label", null, "Reputation"), sheetElement("input", {
       placeholder: "Reputation",
       value: background.reputation,
       onChange: e => setBackground(p => ({
@@ -552,7 +544,7 @@ function MainPage({
       className: "background-section"
     }, React.createElement("h4", null, "Captain's Journal"), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Personality"), React.createElement("textarea", {
+    }, React.createElement("label", null, "Personality"), sheetElement("textarea", {
       placeholder: "Personality",
       value: background.personality,
       onChange: e => setBackground(p => ({
@@ -561,7 +553,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Backstory"), React.createElement("textarea", {
+    }, React.createElement("label", null, "Backstory"), sheetElement("textarea", {
       placeholder: "Backstory",
       value: background.backstory,
       onChange: e => setBackground(p => ({
@@ -570,7 +562,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Goals"), React.createElement("textarea", {
+    }, React.createElement("label", null, "Goals"), sheetElement("textarea", {
       placeholder: "Goals",
       value: background.goals,
       onChange: e => setBackground(p => ({
@@ -579,7 +571,7 @@ function MainPage({
       }))
     })), React.createElement("div", {
       className: "background-field"
-    }, React.createElement("label", null, "Notes"), React.createElement("textarea", {
+    }, React.createElement("label", null, "Notes"), sheetElement("textarea", {
       placeholder: "Notes",
       value: background.notes,
       onChange: e => setBackground(p => ({
@@ -588,95 +580,21 @@ function MainPage({
       }))
     }))));
   }
-  const adjustedAttackBonus = attackDialog ? attackDialog.attackBonus + (attackShotType === "head" ? -5 : 0) : 0;
-  const displayedAttackBonus = adjustedAttackBonus >= 0 ? `+${adjustedAttackBonus}` : `${adjustedAttackBonus}`;
-  const displayedAttackEnduranceCost = attackDialog ? Number(attackDialog.weapon.enduranceCost) || 0 : 0;
-  const activeAttackEnduranceCost = overrideAttackEnduranceCost ? customAttackEnduranceCost : displayedAttackEnduranceCost;
-  const displayedAttackDamageDice = attackDialog ? attackDialog.weapon.damage.dice : "";
-  const displayedAttackDamageType = attackDialog ? attackDialog.weapon.damage.type : "";
-  const displayedAttackDamageMultiplier = attackShotType === "head" ? "x2" : "";
-  const displayedAttackProperties = attackDialog ? attackDialog.weapon.properties.join(", ") || "None" : "";
-  const attackDialogElement = attackDialog && React.createElement("div", {
-    className: "attackModalOverlay",
-    onClick: closeAttackDialog
-  }, React.createElement("div", {
-    className: "attackModal",
-    onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
-    className: "attackModalHeader"
-  }, React.createElement("div", null, React.createElement("div", {
-    className: "folioKicker"
-  }, "Weapon Attack"), React.createElement("h3", {
-    className: "sectionTitle",
-    style: {
-      fontSize: "26px"
-    }
-  }, attackDialog.weapon.name))), React.createElement("div", {
-    className: "attackModalStats"
-  }, React.createElement("div", {
-    className: "attackModalStatCard"
-  }, React.createElement("label", null, "Attack Bonus"), React.createElement("strong", null, displayedAttackBonus)), React.createElement("div", {
-    className: "attackModalStatCard"
-  }, React.createElement("label", null, "Endurance Cost"), React.createElement("div", {
-    className: "attackModalAdjuster"
-  }, overrideAttackEnduranceCost && React.createElement("button", {
-    type: "button",
-    className: "attackModalAdjustButton",
-    onClick: () => setCustomAttackEnduranceCost(prev => Math.max(0, prev - 1))
-  }, "\u2193"), React.createElement("strong", null, activeAttackEnduranceCost), overrideAttackEnduranceCost && React.createElement("button", {
-    type: "button",
-    className: "attackModalAdjustButton",
-    onClick: () => setCustomAttackEnduranceCost(prev => prev + 1)
-  }, "\u2191"))), React.createElement("div", {
-    className: "attackModalStatCard"
-  }, React.createElement("label", null, "Damage"), React.createElement("div", {
-    className: "attackModalDamageValue"
-  }, React.createElement("strong", null, displayedAttackDamageDice), displayedAttackDamageMultiplier && React.createElement("span", {
-    className: "attackModalDamageMultiplier"
-  }, displayedAttackDamageMultiplier)), React.createElement("div", {
-    className: "attackModalDamageType"
-  }, displayedAttackDamageType))), React.createElement("div", {
-    className: "attackModalProperties"
-  }, React.createElement("span", {
-    className: "attackModalSectionLabel"
-  }, "Weapon Properties"), React.createElement("div", {
-    className: "attackModalPropertiesValue"
-  }, displayedAttackProperties)), React.createElement("label", {
-    className: "attackModalChoice attackModalChoice--stacked"
-  }, React.createElement("input", {
-    type: "checkbox",
-    checked: overrideAttackEnduranceCost,
-    onChange: e => setOverrideAttackEnduranceCost(e.target.checked)
-  }), "Override Endurance Cost"), React.createElement("div", {
-    className: "attackModalOptions"
-  }, React.createElement("span", {
-    className: "attackModalSectionLabel"
-  }, "Shot Target"), React.createElement("label", {
-    className: "attackModalChoice"
-  }, React.createElement("input", {
-    type: "radio",
-    name: "attack-shot-type",
-    checked: attackShotType === "body",
-    onChange: () => setAttackShotType("body")
-  }), "Body Shot"), React.createElement("label", {
-    className: "attackModalChoice"
-  }, React.createElement("input", {
-    type: "radio",
-    name: "attack-shot-type",
-    checked: attackShotType === "head",
-    onChange: () => setAttackShotType("head")
-  }), "Headshot (-5 Attack)")), React.createElement("div", {
-    className: "attackModalFooter"
-  }, React.createElement("button", {
-    type: "button",
-    onClick: closeAttackDialog
-  }, "Cancel"), React.createElement("button", {
-    type: "button",
-    onClick: confirmAttack
-  }, "Confirm"))));
-
   function renderCombatRecords() {
-    const h = React.createElement;
+    const h = sheetElement;
+    function conditionInput(condition, field) {
+      const value = condition[field] ?? (field === "stacks" ? 1 : "");
+      const read = input => field === "stacks" ? Math.min(maxConditionStacks, conditionStacks(input.value)) : input.value;
+      if (!CAMPAIGN_VIEW) return { value, onChange: event => updateCondition(condition.id, field, read(event.currentTarget)) };
+      return {
+        key: String(value), defaultValue: value,
+        async onBlur(event) {
+          const input = event.currentTarget;
+          const next = read(input);
+          if (next !== value && !(await updateCondition(condition.id, field, next))) input.value = value;
+        },
+      };
+    }
     const renderProperties = gear => h("p", { className: "record-description" },
       h("strong", null, "Properties: "), gear.properties?.join(", ") || "None");
     const renderWeapons = (group, list, title) => {
@@ -699,7 +617,7 @@ function MainPage({
             ] }),
             renderProperties(weapon),
             h("div", { className: "record-actions" },
-              h("button", { type: "button", className: "record-primary", onClick: () => openAttackDialog(weapon, attackBonus) }, "Attack"),
+              h("button", { type: "button", className: "record-primary", onClick: () => setAttackDialog({ weapon, attackBonus }) }, "Attack"),
               !isUnarmed && h(React.Fragment, null,
                 h("button", { type: "button", onClick: () => swapWeapon(index, group) },
                   group === "equipped" ? "Unequip" : "Equip"),
@@ -718,6 +636,7 @@ function MainPage({
             h("h4", null, "Initiative"),
             h("p", { className: "record-value" }, initiative),
             h("p", { className: "record-caption" }, settings.initiativeOverride == null ? "Brains + Finesse" : "Settings override"),
+            COMPACT_VIEW && h(SheetInitiativeButton, { value: initiative, className: "characterCheckRoll" }),
             h("label", { className: "record-field record-number" }, "Armor Breaker", h("input", {
               type: "number", min: "0", value: settings.armorBreaker ?? 0,
               onChange: event => setSettings(prev => ({
@@ -749,7 +668,7 @@ function MainPage({
               ["Dash Penalty", useShield ? shieldStats.dashPenalty ?? 0 : 0]
             ] }),
             renderProperties(shieldStats))),
-        h("section", { className: "record-section" },
+        h("section", { className: "record-section" }, h("fieldset", { className: "record-condition-controls", disabled: conditionsBusy },
           h("div", { className: "record-heading" }, h("h4", null, "Conditions"),
             h("div", { className: "record-actions" },
               h("select", {
@@ -761,22 +680,25 @@ function MainPage({
               }, "Add Condition"))),
           activeConditions.length ? h("ul", { className: "record-grid" }, activeConditions.map((condition, index) =>
             h("li", { key: condition.id, className: "record-card" },
-              h("h5", null, condition.name),
+              h("h5", { className: "record-condition-name" },
+                h("svg", { width: "1em", height: "1em", fill: "currentColor", "aria-hidden": true, focusable: "false" },
+                  h("use", { href: conditionIconHref(condition.name) })), condition.name),
               condition.description && h("p", { className: "record-description" }, condition.description),
+              COMPACT_VIEW && h(ShareConditionButton, { condition, post: postSheetChat }),
               h("div", { className: "record-actions" },
                 condition.hasStack && h("label", { className: "record-field record-number" }, "Stacks", h("input", {
-                  type: "number", min: "1", value: condition.stacks ?? 1,
-                  onChange: event => updateCondition(condition.id, "stacks", Math.max(1, Number(event.target.value) || 1))
+                  type: "number", min: "1", max: maxConditionStacks, ...conditionInput(condition, "stacks")
                 })),
                 condition.hasSource && h("label", { className: "record-field record-source" }, "Source", h("input", {
-                  value: condition.source ?? "", onChange: event => updateCondition(condition.id, "source", event.target.value)
+                  maxLength: 160, ...conditionInput(condition, "source")
                 }))),
               h("div", { className: "record-actions" },
                 h("button", { type: "button", onClick: () => removeCondition(condition.id) }, "Remove"),
                 h(RecordOrder, {
                   name: condition.name, index, count: activeConditions.length,
                   onMove: direction => moveCondition(index, direction)
-                }))))) : h("p", { className: "record-caption" }, "No active conditions.")),
+                }))))) : h("p", { className: "record-caption" }, "No active conditions."),
+          conditionError && h("p", { className: "characterRollError", role: "alert" }, conditionError))),
         h("section", { className: "record-section" },
           h("div", { className: "record-heading" }, h("h4", null, "Weapons"),
             h("div", { className: "record-actions" },
@@ -790,11 +712,17 @@ function MainPage({
               }, "Add to Backpack"))),
           renderWeapons("equipped", equippedWeapons, "Equipped Weapons"),
           renderWeapons("inventory", inventoryWeapons, "Backpack"))),
-      attackDialogElement);
+      attackDialog && h(SheetAttackDialog, {
+        weapon: attackDialog.weapon, initialBonus: attackDialog.attackBonus, className: "attackModal",
+        post: COMPACT_VIEW ? postSheetChat : null, control: sheetElement,
+        availableEndurance: Math.max(0, endurance - minEndurance),
+        spendEndurance: cost => setEndurance(prev => Math.max(minEndurance, Math.min(prev - cost, maxEndurance))),
+        onClose: () => setAttackDialog(null),
+      }));
   }
 
   function renderInventoryRecords() {
-    const h = React.createElement;
+    const h = sheetElement;
     return h("div", { className: "character-records" },
       h("div", { className: "record-heading" }, h("h3", null, "Inventory"),
         h("div", { className: "record-actions" },
@@ -833,17 +761,12 @@ function MainPage({
       })) : h("p", { className: "record-caption" }, "No items in your inventory."));
   }
 
-  return React.createElement("div", {
-    className: "mainpage"
-  }, React.createElement("section", {
-    className: "folioHero statsHero"
+  const statsPanel = React.createElement("div", {
+    className: "statsHero",
+    hidden: crewTab !== "stats"
   }, React.createElement("div", {
     className: "folioHeroHeader"
-  }, React.createElement("div", null, React.createElement("div", {
-    className: "folioKicker"
-  }, "Crew Record"), React.createElement("h2", {
-    className: "sectionTitle"
-  }, "Stats and Skills")), React.createElement("div", {
+  }, React.createElement("div", {
     className: "skillPointBadge"
   }, React.createElement("strong", null, "Available Skill Points"), React.createElement("span", {
     style: {
@@ -854,25 +777,57 @@ function MainPage({
   }, Object.entries(stats).map(([stat, skills]) => React.createElement("div", {
     className: "statBlock",
     key: stat
-  }, React.createElement("h3", null, stat), React.createElement("input", {
+  }, React.createElement("h3", null, stat), sheetElement("input", {
     type: "number",
     value: Number.isFinite(finalStats[stat]) ? finalStats[stat] : 0,
     readOnly: true
-  }), React.createElement("ul", null, skills.map(skill => React.createElement("li", {
+  }), rollButton("stat", stat, finalStats[stat]), React.createElement("ul", null, skills.map(skill => React.createElement("li", {
     key: skill
   }, React.createElement("div", {
     className: "skills"
-  }, skill, React.createElement("div", null, React.createElement("input", {
+  }, skill, React.createElement("div", null, sheetElement("input", {
     type: "number",
     value: Number.isFinite(skillTotals[skill]) ? skillTotals[skill] : 0,
     readOnly: true
-  })), React.createElement("div", {
+  })), rollButton("skill", skill, skillTotals[skill]), React.createElement("div", {
     className: "skillAdjuster"
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     onClick: () => removeSkill(currentLevel, skill, levelSkills, setLevelSkills)
-  }, "-"), React.createElement("span", null, levelSkills.slice(0, currentLevel).reduce((sum, lvl) => sum + lvl[skill], 0)), React.createElement("button", {
+  }, "-"), React.createElement("span", null, levelSkills.slice(0, currentLevel).reduce((sum, lvl) => sum + lvl[skill], 0)), sheetElement("button", {
     onClick: () => addSkill(currentLevel, skill, levelSkills, setLevelSkills, availableSkillPoints)
-  }, "+")))))))))), React.createElement("section", {
+  }, "+"))))))))));
+
+  return React.createElement("div", {
+    className: "mainpage"
+  }, React.createElement("section", {
+    className: "folioHero crewRecord",
+    "aria-labelledby": "crew-record-heading"
+  }, React.createElement("h2", {
+    id: "crew-record-heading",
+    className: "sectionTitle"
+  }, "Crew Record"), React.createElement("div", {
+    className: "tabBar crewRecordTabs",
+    role: "group",
+    "aria-label": "Crew Record view"
+  }, sheetElement("button", {
+    type: "button",
+    "aria-pressed": crewTab === "stats",
+    viewControl: true,
+    onClick: () => setCrewTab("stats")
+  }, "Stats and Skills"), sheetElement("button", {
+    type: "button",
+    "aria-pressed": crewTab === "background",
+    viewControl: true,
+    onClick: () => setCrewTab("background")
+  }, "Background")), statsPanel, rollDialog && React.createElement(SheetRollDialog, {
+    roll: rollDialog, className: "attackModal", post: postSheetChat, onClose: () => setRollDialog(null),
+  }), React.createElement("div", {
+    className: "crewBackgroundLayout",
+    hidden: crewTab !== "background"
+  }, tokenArtwork, React.createElement("div", {
+    className: "crewBackgroundJournal"
+  }, React.createElement("h3", null, "Character Journal"), renderBackgroundJournal()))),
+  React.createElement("section", {
     className: "folioSection sectionSpacer recordsSection"
   }, React.createElement("div", {
     className: "sectionHeader"
@@ -882,21 +837,22 @@ function MainPage({
     className: "sectionTitle"
   }, "Mechanical Records"))), React.createElement("div", {
     className: "tabBar"
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     "aria-pressed": activeTab === "class",
+    viewControl: true,
     onClick: () => setActiveTab("class")
-  }, "Class"), React.createElement("button", {
+  }, "Class"), sheetElement("button", {
     "aria-pressed": activeTab === "combat",
+    viewControl: true,
     onClick: () => setActiveTab("combat")
-  }, "Combat"), React.createElement("button", {
+  }, "Combat"), sheetElement("button", {
     "aria-pressed": activeTab === "inventory",
+    viewControl: true,
     onClick: () => setActiveTab("inventory")
-  }, "Inventory"), React.createElement("button", {
-    "aria-pressed": activeTab === "background",
-    onClick: () => setActiveTab("background")
-  }, "Background")), React.createElement("div", {
+  }, "Inventory")), React.createElement("div", {
     className: "tabContent"
   }, activeTab === "class" && React.createElement(CharacterAbilities, {
+    action: editable ? action : null,
     classCounts,
     sortBy,
     setSortBy,
@@ -910,8 +866,7 @@ function MainPage({
     updateSelectionCategory,
     hideUnselectedSelectionAbilities,
     setHideUnselectedSelectionAbilities
-  }), activeTab === "combat" && renderCombatRecords(), activeTab === "inventory" && renderInventoryRecords()),
-  activeTab === "background" && React.createElement("div", null, React.createElement("h3", null, "Character Journal"), renderBackgroundJournal())));
+  }), activeTab === "combat" && renderCombatRecords(), activeTab === "inventory" && renderInventoryRecords())));
 }
 function SettingsModal({
   isOpen,
@@ -968,7 +923,7 @@ function SettingsModal({
       justifySelf: "start",
       marginTop: "10px"
     }
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "checkbox",
     checked: Boolean(settings.darkMode),
     onChange: e => setSettings(prev => ({
@@ -977,7 +932,7 @@ function SettingsModal({
     }))
   }), "Enabled"), React.createElement("h3", null, "Stats"), React.createElement("div", null), STAT_LIST.map(stat => React.createElement(React.Fragment, {
     key: stat
-  }, React.createElement("div", null, stat), React.createElement("input", {
+  }, React.createElement("div", null, stat), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.statOverrides[stat] ?? "",
@@ -992,7 +947,7 @@ function SettingsModal({
         }
       }));
     }
-  }))), React.createElement("h3", null, "General"), React.createElement("div", null), React.createElement("div", null, "Available Skill Points"), React.createElement("input", {
+  }))), React.createElement("h3", null, "General"), React.createElement("div", null), React.createElement("div", null, "Available Skill Points"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.skillPointsOverride ?? "",
@@ -1001,7 +956,7 @@ function SettingsModal({
       ...prev,
       skillPointsOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Evasion"), React.createElement("input", {
+  }), React.createElement("div", null, "Evasion"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.evasionOverride ?? "",
@@ -1010,7 +965,7 @@ function SettingsModal({
       ...prev,
       evasionOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Toughness"), React.createElement("input", {
+  }), React.createElement("div", null, "Toughness"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.toughnessOverride ?? "",
@@ -1019,7 +974,7 @@ function SettingsModal({
       ...prev,
       toughnessOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Initiative"), React.createElement("input", {
+  }), React.createElement("div", null, "Initiative"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.initiativeOverride ?? "",
@@ -1028,7 +983,7 @@ function SettingsModal({
       ...prev,
       initiativeOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Max Health"), React.createElement("input", {
+  }), React.createElement("div", null, "Max Health"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     placeholder: "Override",
@@ -1037,7 +992,7 @@ function SettingsModal({
       ...prev,
       healthMax: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Max Endurance"), React.createElement("input", {
+  }), React.createElement("div", null, "Max Endurance"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     placeholder: "Override",
@@ -1046,7 +1001,7 @@ function SettingsModal({
       ...prev,
       enduranceMax: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Max Luck"), React.createElement("input", {
+  }), React.createElement("div", null, "Max Luck"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     placeholder: "3",
@@ -1055,7 +1010,7 @@ function SettingsModal({
       ...prev,
       luckMaxOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("h3", null, "Movement"), React.createElement("div", null), React.createElement("div", null, "Speed"), React.createElement("input", {
+  }), React.createElement("h3", null, "Movement"), React.createElement("div", null), React.createElement("div", null, "Speed"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     placeholder: "3",
@@ -1064,7 +1019,7 @@ function SettingsModal({
       ...prev,
       speedOverride: e.target.value === "" ? null : Number(e.target.value)
     }))
-  }), React.createElement("div", null, "Dash"), React.createElement("input", {
+  }), React.createElement("div", null, "Dash"), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     placeholder: "Override",
@@ -1075,7 +1030,7 @@ function SettingsModal({
     }))
   }), React.createElement("h3", null, "Weapon Type Overrides"), React.createElement("div", null), WEAPON_TYPES.map(type => React.createElement(React.Fragment, {
     key: type
-  }, React.createElement("div", null, type), React.createElement("input", {
+  }, React.createElement("div", null, type), sheetElement("input", {
     type: "number",
     style: settingsOverrideInputStyle,
     value: settings.weaponTypeOverrides[type] ?? "",
@@ -1096,9 +1051,9 @@ function SettingsModal({
       gridTemplateColumns: "repeat(2, minmax(180px, 1fr))",
       gap: "8px"
     }
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     onClick: importExpansionFile
-  }, "Import Expansion"), React.createElement("button", {
+  }, "Import Expansion"), sheetElement("button", {
     onClick: exportExpansions,
     disabled: expansions.length === 0
   }, "Export Expansions")), React.createElement("div", {
@@ -1121,12 +1076,13 @@ function SettingsModal({
       padding: "8px 0",
       borderBottom: "1px solid rgba(92, 69, 36, 0.16)"
     }
-  }, React.createElement("div", null, expansion.name, " (", expansion.classGroups.length, " class groups, ", expansion.classAbilities.length, " abilities, ", expansion.weapons.length, " weapons, ", expansion.armors.length, " armors, ", expansion.shields.length, " shields, ", expansion.conditions.length, " conditions)"), React.createElement("button", {
+  }, React.createElement("div", null, expansion.name, " (", expansion.classGroups.length, " class groups, ", expansion.classAbilities.length, " abilities, ", expansion.weapons.length, " weapons, ", expansion.armors.length, " armors, ", expansion.shields.length, " shields, ", expansion.conditions.length, " conditions)"), sheetElement("button", {
     onClick: () => removeExpansion(expansion.id)
   }, "Remove"))))), React.createElement("div", {
     className: "attackModalFooter"
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     type: "button",
+    viewControl: true,
     onClick: onClose
   }, "Done"))));
 }
@@ -1174,6 +1130,9 @@ function TopBar({
   const [damageHeadshot, setDamageHeadshot] = React.useState(false);
   const [damageArmorPiercing, setDamageArmorPiercing] = React.useState(false);
   const [selectedParryWeaponName, setSelectedParryWeaponName] = React.useState("");
+  const [damageSending, setDamageSending] = React.useState(false);
+  const [damageError, setDamageError] = React.useState("");
+  const damagePending = React.useRef(false);
   function openDamageDialog() {
     setIsDamageDialogOpen(true);
     setIncomingDamage(0);
@@ -1182,63 +1141,47 @@ function TopBar({
     setDamageHeadshot(false);
     setDamageArmorPiercing(false);
     setSelectedParryWeaponName(availableParryWeapons[0]?.name ?? "");
+    setDamageError("");
   }
   function closeDamageDialog() {
-    setIsDamageDialogOpen(false);
+    if (!damagePending.current) setIsDamageDialogOpen(false);
   }
-  function getTypedToughness(stats, damageType) {
-    if (!stats) return 0;
-    const normalizeType = value => String(value || "").trim().toLowerCase();
-    const requestedType = normalizeType(damageType);
-    const toughnessEntries = Array.isArray(stats.toughnessEntries) ? stats.toughnessEntries : [];
-    const exactEntry = toughnessEntries.find(entry => normalizeType(entry?.type) === requestedType);
-    if (exactEntry) return Number(exactEntry.amount) || 0;
-    const isPhysicalFamily = requestedType === "physical" || requestedType === "bludgeoning" || requestedType === "piercing" || requestedType === "slashing";
-    if (isPhysicalFamily) {
-      const physicalEntry = toughnessEntries.find(entry => normalizeType(entry?.type) === "physical");
-      if (physicalEntry) return Number(physicalEntry.amount) || 0;
-      return Number(stats.toughness) || 0;
-    }
-    return requestedType === "physical" ? Number(stats.toughness) || 0 : 0;
-  }
-  const bleedStacks = activeConditions.reduce((total, condition) => {
-    const conditionName = String(condition?.name || "").trim().toLowerCase();
-    if (conditionName !== "bleed" && conditionName !== "bleeding") return total;
-    const stacks = condition?.hasStack ? Number(condition?.stacks) || 0 : 1;
-    return total + Math.max(0, stacks);
-  }, 0);
   const selectedParryWeapon = availableParryWeapons.find(weapon => weapon.name === selectedParryWeaponName) || availableParryWeapons[0] || null;
-  const armorToughness = getTypedToughness(armorStats, selectedDamageType);
-  const shieldToughness = useShield ? getTypedToughness(shieldStats, selectedDamageType) : 0;
-  const armorBreaker = Math.max(0, Number(settings?.armorBreaker) || 0);
-  let mitigatedToughness = armorToughness;
-  let enduranceCost = 0;
-  if (damageResponse === "brace") {
-    mitigatedToughness = armorToughness + shieldToughness;
-    enduranceCost = useShield ? shieldStats?.braceCost ?? 0 : 0;
-  }
-  if (damageResponse === "parry") {
-    mitigatedToughness = armorToughness;
-    enduranceCost = selectedParryWeapon ? Number(selectedParryWeapon.enduranceCost) || 0 : 0;
-  }
-  mitigatedToughness = Math.max(0, mitigatedToughness - armorBreaker);
-  if (damageArmorPiercing) {
-    mitigatedToughness /= 2;
-  }
-  const baseHealthDamage = Math.max(0, incomingDamage - mitigatedToughness);
-  let healthDamage = baseHealthDamage;
-  if (damageHeadshot) {
-    healthDamage *= 2;
-  }
-  const bleedBonusDamage = bleedStacks;
-  healthDamage += bleedBonusDamage;
-  const totalDamage = healthDamage + enduranceCost;
-  const availableEnduranceBuffer = Math.max(0, endurance - minEndurance);
-  const enduranceDamageApplied = Math.min(availableEnduranceBuffer, totalDamage);
-  const overflowHealthDamage = Math.max(0, totalDamage - availableEnduranceBuffer);
-  function confirmDamage() {
-    setHealth(prev => Math.max(minHealth, Math.min(prev - overflowHealthDamage, maxHealth)));
-    setEndurance(prev => Math.max(minEndurance, Math.min(prev - enduranceDamageApplied, maxEndurance)));
+  const armorToughness = typedToughness(armorStats, selectedDamageType);
+  const shieldToughness = useShield ? typedToughness(shieldStats, selectedDamageType) : 0;
+  const enduranceCost = defenseEnduranceCost(damageResponse, useShield ? shieldStats : null, selectedParryWeapon);
+  const bleedBonusDamage = bleedingDamage(activeConditions);
+  const {
+    mitigatedToughness, baseDamage: baseHealthDamage, totalDamage, availableEndurance: availableEnduranceBuffer,
+    nextHealth, nextEndurance, healthLost, enduranceLost,
+  } = resolveIncomingDamage({
+    incoming: incomingDamage, toughness: armorToughness + (damageResponse === "brace" ? shieldToughness : 0),
+    armorBreaker: Math.max(0, Number(settings?.armorBreaker) || 0),
+    armorPiercing: damageArmorPiercing, headshot: damageHeadshot, bleed: bleedBonusDamage, enduranceCost,
+    health, endurance, minHealth, minEndurance, maxHealth, maxEndurance,
+  });
+  const warnDefenseEndurance = enduranceCost > availableEnduranceBuffer;
+  async function confirmDamage() {
+    if (damagePending.current) return;
+    if (postSheetChat && (incomingDamage > 0 || healthLost > 0 || enduranceLost > 0)) {
+      damagePending.current = true;
+      setDamageSending(true);
+      setDamageError("");
+      try {
+        await postSheetChat("damage-taken", {
+          incomingDamage, damageType: selectedDamageType, defense: damageResponse,
+          headshot: damageHeadshot, armorPiercing: damageArmorPiercing, enduranceLost, healthLost,
+        });
+      } catch (problem) {
+        setDamageError(problem.message);
+        return;
+      } finally {
+        damagePending.current = false;
+        setDamageSending(false);
+      }
+    }
+    setHealth(nextHealth);
+    setEndurance(nextEndurance);
     closeDamageDialog();
   }
   const damageDialogElement = isDamageDialogOpen && React.createElement("div", {
@@ -1247,7 +1190,7 @@ function TopBar({
   }, React.createElement("div", {
     className: "damageModal",
     onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
+  }, React.createElement("fieldset", { className: "damageModalFields", disabled: damageSending }, React.createElement("div", {
     className: "damageModalHeader"
   }, React.createElement("div", null, React.createElement("div", {
     className: "folioKicker"
@@ -1258,14 +1201,14 @@ function TopBar({
     }
   }, "Take Damage"))), React.createElement("div", {
     className: "damageModalField"
-  }, React.createElement("label", null, "Incoming Damage"), React.createElement("input", {
+  }, React.createElement("label", null, "Incoming Damage"), sheetElement("input", {
     type: "number",
     min: "0",
     value: incomingDamage,
     onChange: e => setIncomingDamage(Math.max(0, Number(e.target.value) || 0))
   })), React.createElement("div", {
     className: "damageModalField"
-  }, React.createElement("label", null, "Damage Type"), React.createElement("select", {
+  }, React.createElement("label", null, "Damage Type"), sheetElement("select", {
     value: selectedDamageType,
     onChange: e => setSelectedDamageType(e.target.value)
   }, DAMAGE_TYPE_OPTIONS.map(type => React.createElement("option", {
@@ -1280,21 +1223,21 @@ function TopBar({
     }
   }, bleedBonusDamage > 0 ? `Bleed adds +${bleedBonusDamage} bleeding damage from active stacks.` : "No bleed bonus damage."), React.createElement("div", {
     className: "damageModalOptionGroup"
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     type: "button",
     className: damageResponse === "dodge" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
     onClick: () => setDamageResponse("dodge")
-  }, "Dodge"), React.createElement("button", {
+  }, "Dodge"), sheetElement("button", {
     type: "button",
     className: damageResponse === "brace" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
     onClick: () => setDamageResponse("brace")
-  }, "Brace"), React.createElement("button", {
+  }, "Brace"), sheetElement("button", {
     type: "button",
     className: damageResponse === "parry" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
     onClick: () => setDamageResponse("parry")
   }, "Parry")), damageResponse === "parry" && React.createElement("div", {
     className: "damageModalField"
-  }, React.createElement("label", null, "Parry Weapon"), React.createElement("select", {
+  }, React.createElement("label", null, "Parry Weapon"), sheetElement("select", {
     value: selectedParryWeapon?.name ?? "",
     onChange: e => setSelectedParryWeaponName(e.target.value)
   }, availableParryWeapons.length === 0 ? React.createElement("option", {
@@ -1304,29 +1247,33 @@ function TopBar({
     value: weapon.name
   }, weapon.name)))), React.createElement("label", {
     className: "damageModalToggle"
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "checkbox",
     checked: damageHeadshot,
     onChange: e => setDamageHeadshot(e.target.checked)
   }), "Headshot"), React.createElement("label", {
     className: "damageModalToggle"
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "checkbox",
     checked: damageArmorPiercing,
     onChange: e => setDamageArmorPiercing(e.target.checked)
   }), "Armor Piercing"), React.createElement("div", {
     className: "damageModalBreakdown"
-  }, enduranceDamageApplied !== 0 && React.createElement("span", null, "Endurance lost: ", enduranceDamageApplied), overflowHealthDamage !== 0 && React.createElement("span", null, "Health lost: ", overflowHealthDamage), bleedBonusDamage !== 0 && React.createElement("span", null, "Bleed damage: ", bleedBonusDamage), damageHeadshot && baseHealthDamage !== 0 && React.createElement("span", null, "Headshot damage: ", baseHealthDamage)), React.createElement("div", {
+  }, enduranceLost > 0 && React.createElement("span", null, "Endurance lost: ", enduranceLost), healthLost > 0 && React.createElement("span", null, "Health lost: ", healthLost), bleedBonusDamage !== 0 && React.createElement("span", null, "Bleed damage: ", bleedBonusDamage), damageHeadshot && baseHealthDamage !== 0 && React.createElement("span", null, "Headshot damage: ", baseHealthDamage)),
+  warnDefenseEndurance && React.createElement("p", { className: "combatEnduranceWarning", role: "status" },
+    `Not enough Endurance to ${damageResponse}. This defense costs ${enduranceCost} and you can spend ${availableEnduranceBuffer}. The remaining cost will come out of Health.`),
+  damageError && React.createElement("p", { role: "alert", className: "combatEnduranceWarning" }, damageError), React.createElement("div", {
     className: "damageModalFooter"
   }, React.createElement("div", {
     className: "damageModalTotal"
-  }, "Total Damage: ", totalDamage), React.createElement("button", {
+  }, "Total Damage: ", totalDamage), sheetElement("button", {
     type: "button",
+    viewControl: true,
     onClick: closeDamageDialog
-  }, "Cancel"), React.createElement("button", {
+  }, "Cancel"), sheetElement("button", {
     type: "button",
     onClick: confirmDamage
-  }, "Confirm"))));
+  }, damageSending ? "Posting…" : warnDefenseEndurance ? "Confirm Anyway" : "Confirm")))));
   return React.createElement("div", {
     className: "topbar"
   }, React.createElement("div", {
@@ -1339,12 +1286,12 @@ function TopBar({
     className: "folioIdentityGrid"
   }, React.createElement("div", {
     className: "folioField"
-  }, React.createElement("label", null, "Name"), React.createElement("input", {
+  }, React.createElement("label", null, "Name"), sheetElement("input", {
     value: name,
     onChange: e => setName(e.target.value)
   })), React.createElement("div", {
     className: "folioField"
-  }, React.createElement("label", null, "Crew"), React.createElement("input", {
+  }, React.createElement("label", null, "Crew"), sheetElement("input", {
     value: crew,
     onChange: e => setCrew(e.target.value)
   })))), React.createElement("div", {
@@ -1353,14 +1300,14 @@ function TopBar({
     className: "resourceActionGroup"
   }, React.createElement("div", {
     className: "resourceCard compactResourceCard resourceCard--action"
-  }, React.createElement("label", null, "Evasion"), React.createElement("input", {
+  }, React.createElement("label", null, "Evasion"), sheetElement("input", {
     type: "number",
     style: smallBox,
     value: evasion,
     readOnly: true
   })), React.createElement("div", {
     className: "resourceCard compactResourceCard resourceCard--action"
-  }, React.createElement("label", null, "Toughness"), React.createElement("input", {
+  }, React.createElement("label", null, "Toughness"), sheetElement("input", {
     type: "number",
     style: smallBox,
     value: toughness,
@@ -1369,7 +1316,7 @@ function TopBar({
     className: "resourceCard compactResourceCard resourceCard--action"
   }, React.createElement("label", null, "Health"), React.createElement("div", {
     className: "resourceCardValue"
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "number",
     value: health,
     style: smallBox,
@@ -1383,7 +1330,7 @@ function TopBar({
     className: "resourceCard compactResourceCard resourceCard--action"
   }, React.createElement("label", null, "Endurance"), React.createElement("div", {
     className: "resourceCardValue"
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "number",
     value: endurance,
     style: smallBox,
@@ -1395,7 +1342,7 @@ function TopBar({
     }
   }), React.createElement("div", {
     className: "resourceCardTotal"
-  }, "/ ", maxEndurance))), React.createElement("button", {
+  }, "/ ", maxEndurance))), sheetElement("button", {
     type: "button",
     className: "resourceActionButton resourceActionButton--wide",
     onClick: openDamageDialog
@@ -1403,7 +1350,7 @@ function TopBar({
     className: "resourceCard resourceCard--movement"
   }, React.createElement("label", null, "Movement"), React.createElement("div", {
     className: "resourceCardLine"
-  }, React.createElement("span", null, "Speed:"), React.createElement("input", {
+  }, React.createElement("span", null, "Speed:"), sheetElement("input", {
     className: "movementValueInput",
     type: "number",
     style: smallBox,
@@ -1411,7 +1358,7 @@ function TopBar({
     readOnly: true
   })), React.createElement("div", {
     className: "resourceCardLine"
-  }, React.createElement("span", null, "Dash:"), React.createElement("input", {
+  }, React.createElement("span", null, "Dash:"), sheetElement("input", {
     className: "movementValueInput",
     type: "number",
     style: smallBox,
@@ -1421,7 +1368,7 @@ function TopBar({
     className: "resourceCard compactResourceCard resourceCard--luck"
   }, React.createElement("label", null, "Luck"), React.createElement("div", {
     className: "resourceCardValue"
-  }, React.createElement("input", {
+  }, sheetElement("input", {
     type: "number",
     value: luck,
     style: smallBox,
@@ -1437,7 +1384,7 @@ function TopBar({
     className: "resourceCardTotal"
   }, "/ ", maxLuck))), React.createElement("div", {
     className: "resourceCard"
-  }, React.createElement("label", null, "Level"), React.createElement("select", {
+  }, React.createElement("label", null, "Level"), sheetElement("select", {
     value: currentLevel,
     onChange: e => {
       const nextLevel = Number(e.target.value);
@@ -1703,11 +1650,12 @@ function LeftPanel({
   }
   return React.createElement("div", {
     className: `leftpanel ${isOpen ? "" : "closed"}`
-  }, React.createElement("div", null, React.createElement("button", {
+  }, React.createElement("div", null, sheetElement("button", {
+    viewControl: true,
     onClick: toggleOpen
   }, isOpen ? "Collapse <<" : ">>")), isOpen && React.createElement(React.Fragment, null, React.createElement("div", {
     className: "ledgerHeader"
-  }, React.createElement("h3", null, "Ship's Ledger")), React.createElement("div", null, React.createElement("h3", null, "Level 1"), [0, 1, 2].map(i => React.createElement("select", {
+  }, React.createElement("h3", null, "Ship's Ledger")), React.createElement("div", null, React.createElement("h3", null, "Level 1"), [0, 1, 2].map(i => sheetElement("select", {
     key: i,
     value: level1[i],
     onChange: e => updateLevel1(i, e.target.value)
@@ -1723,9 +1671,9 @@ function LeftPanel({
     className: "statButtons"
   }, STAT_LIST.map(stat => React.createElement("div", {
     key: stat
-  }, React.createElement("button", {
+  }, sheetElement("button", {
     onClick: () => removeStat(1, stat, levelStats, setLevelStats)
-  }, "-"), React.createElement("span", null, stat, " (", levelStats[0][stat], ")"), React.createElement("button", {
+  }, "-"), React.createElement("span", null, stat, " (", levelStats[0][stat], ")"), sheetElement("button", {
     onClick: () => addStat(1, stat, levelStats, setLevelStats)
   }, "+")))), React.createElement("div", {
     style: {
@@ -1737,7 +1685,7 @@ function LeftPanel({
     const level = i + 2;
     return React.createElement("div", {
       key: level
-    }, React.createElement("h3", null, "Level ", level), React.createElement("select", {
+    }, React.createElement("h3", null, "Level ", level), sheetElement("select", {
       value: levels[level - 1] || "",
       onChange: e => updateLevel(level - 1, e.target.value)
     }, React.createElement("option", {
@@ -1752,9 +1700,9 @@ function LeftPanel({
       className: "statButtons"
     }, STAT_LIST.map(stat => React.createElement("div", {
       key: stat
-    }, React.createElement("button", {
+    }, sheetElement("button", {
       onClick: () => removeStat(level, stat, levelStats, setLevelStats)
-    }, "-"), React.createElement("span", null, stat, " (", levelStats[level - 1][stat], ")"), React.createElement("button", {
+    }, "-"), React.createElement("span", null, stat, " (", levelStats[level - 1][stat], ")"), sheetElement("button", {
       onClick: () => addStat(level, stat, levelStats, setLevelStats)
     }, "+")))), React.createElement("div", {
       style: {
@@ -1821,10 +1769,39 @@ function getDefaultApiUrl() {
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
 const REQUESTED_SLOT = PAGE_PARAMS.get("slot");
 const INITIAL_SAVE_SLOT = characterSlotPattern.test(REQUESTED_SLOT) ? REQUESTED_SLOT : "slot1";
-const API_URL = getDefaultApiUrl();
+const CAMPAIGN_ID = PAGE_PARAMS.get("campaign");
+const CAMPAIGN_ASSIGNMENT = PAGE_PARAMS.get("assignment");
+const CAMPAIGN_VIEW = CAMPAIGN_ID !== null && CAMPAIGN_ASSIGNMENT !== null;
+const COMPACT_VIEW = CAMPAIGN_VIEW && PAGE_PARAMS.get("compact") === "1";
+const postSheetChat = CAMPAIGN_VIEW ? createSheetChatPoster(CAMPAIGN_ID, { assignmentId: CAMPAIGN_ASSIGNMENT }) : null;
+const CAMPAIGN_SAVE_PATH = CAMPAIGN_VIEW
+  ? `/pirate-campaigns/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/assignments/${encodeURIComponent(CAMPAIGN_ASSIGNMENT)}`
+  : null;
+const API_URL = CAMPAIGN_VIEW ? window.location.origin : getDefaultApiUrl();
 const RESOLVED_ROLE = PAGE_PARAMS.get("role") || "viewer";
-const CLOUD_SAVE_ENABLED = PAGE_PARAMS.get("storage") !== "local" &&
+const CLOUD_SAVE_ENABLED = !CAMPAIGN_VIEW && PAGE_PARAMS.get("storage") !== "local" &&
   ["traveler", "admin", "writer", "owner"].includes(RESOLVED_ROLE);
+
+const CampaignEditing = React.createContext(false);
+
+function CampaignControl({ tag, attributes, children }) {
+  const editable = React.useContext(CampaignEditing);
+  const props = editable ? attributes : {
+    ...attributes,
+    ...(tag === "textarea" || (tag === "input" && !["checkbox", "radio"].includes(attributes.type))
+      ? { readOnly: true } : { disabled: true }),
+  };
+  return React.createElement(tag, props, children);
+}
+
+function sheetElement(tag, props, ...children) {
+  if (!props) return React.createElement(tag, props, ...children);
+  const { viewControl, ...attributes } = props;
+  if (CAMPAIGN_VIEW && !viewControl && ["button", "select", "input", "textarea"].includes(tag)) {
+    return React.createElement(CampaignControl, { key: props.key, tag, attributes }, ...children);
+  }
+  return React.createElement(tag, attributes, ...children);
+}
 
 // Shared fetch helper for all Character Sheet API calls.
 async function fetchPirateJson(path, options = {}) {
@@ -1850,6 +1827,8 @@ async function fetchPirateJson(path, options = {}) {
 // App owns the full character-sheet state tree, derived calculations, and the
 // local/cloud persistence actions used by the save bar.
 function App() {
+  const [campaignStatus, setCampaignStatus] = React.useState("Loading shared character…");
+  const [campaignCanEdit, setCampaignCanEdit] = React.useState(false);
   const [name, setName] = React.useState("");
   const [crew, setCrew] = React.useState("");
   const [currentLevel, setCurrentLevel] = React.useState(1);
@@ -1918,17 +1897,12 @@ function App() {
     const stat = SKILL_TO_STAT[skill];
     skillTotals[skill] += finalStats[stat];
   });
-  const baseMaxHealth = 15 + finalStats.Grit;
-  const maxHealth = settings.healthMax ?? baseMaxHealth;
+  const { health: maxHealth, endurance: maxEndurance } = characterResourceMaxima(finalStats, currentLevel, settings);
   const minHealth = settings.healthMin ?? 0;
   const [health, setHealth] = React.useState(0);
   React.useEffect(() => {
     setHealth(prev => prev === 0 ? maxHealth : Math.min(prev, maxHealth));
   }, [maxHealth]);
-  const nonGritStats = [finalStats.Brawn, finalStats.Finesse, finalStats.Awareness, finalStats.Brains, finalStats.Swagger];
-  const topTwo = nonGritStats.sort((a, b) => b - a).slice(0, 2);
-  const baseEndurance = Math.round((topTwo[0] + topTwo[1] + finalStats.Grit) / 2 * currentLevel);
-  const maxEndurance = settings.enduranceMax ?? Math.max(10, baseEndurance);
   const minEndurance = settings.enduranceMin ?? 0;
   const [endurance, setEndurance] = React.useState(0);
   React.useEffect(() => {
@@ -1949,6 +1923,8 @@ function App() {
   const [baseShields, setBaseShields] = React.useState(DEFAULT_SHIELDS);
   const [baseConditions, setBaseConditions] = React.useState([]);
   const [activeConditions, setActiveConditions] = React.useState([]);
+  const [conditionsBusy, setConditionsBusy] = React.useState(false);
+  const [conditionError, setConditionError] = React.useState("");
   const [conditionChoice, setConditionChoice] = React.useState("");
   const classGroups = React.useMemo(() => mergeClassGroups(BASE_CLASS_GROUPS, expansions.flatMap(expansion => expansion.classGroups || [])), [expansions]);
   const weapons = React.useMemo(() => [...baseWeapons, ...expansions.flatMap(expansion => expansion.weapons || [])], [baseWeapons, expansions]);
@@ -2057,22 +2033,29 @@ function App() {
       setInventoryWeapons(prev => moveArrayItem(prev, index, direction));
     }
   }
-  function addCondition(name) {
+  async function addCondition(name) {
     const definition = conditions.find(condition => condition.name === name);
     if (!definition) return;
+    if (CAMPAIGN_VIEW) {
+      if (await postConditionChange({ operation: "add", name })) setConditionChoice("");
+      return;
+    }
     setActiveConditions(prev => [...prev, createConditionEntry(definition)]);
     setConditionChoice("");
   }
   function updateCondition(id, field, value) {
+    if (CAMPAIGN_VIEW) return postConditionChange({ operation: "edit", id: String(id), [field]: value });
     setActiveConditions(prev => prev.map(condition => condition.id === id ? {
       ...condition,
       [field]: value
     } : condition));
   }
   function removeCondition(id) {
+    if (CAMPAIGN_VIEW) return postConditionChange({ operation: "remove", id: String(id) });
     setActiveConditions(prev => prev.filter(condition => condition.id !== id));
   }
   function moveCondition(index, direction) {
+    if (CAMPAIGN_VIEW) return postConditionChange({ operation: "move", id: String(activeConditions[index].id), direction });
     setActiveConditions(prev => moveArrayItem(prev, index, direction));
   }
   const [doubloons, setDoubloons] = React.useState(0);
@@ -2134,10 +2117,9 @@ function App() {
   const shieldDashPenalty = useShield ? shieldStats?.dashPenalty ?? 0 : 0;
   const calculatedDashSpeed = Math.max(0, 3 + finalStats.Finesse + armorDashPenalty + shieldDashPenalty);
   const dashSpeed = settings.dashOverride ?? calculatedDashSpeed;
-  const evasion = settings.evasionOverride ?? armorStats.baseEvasion + Math.floor(finalStats.Finesse / 2);
-  const armorBreaker = Math.max(0, Number(settings.armorBreaker) || 0);
-  const baseToughness = armorStats.toughness + (useShield ? shieldStats.toughness : 0);
-  const toughness = settings.toughnessOverride ?? Math.max(0, baseToughness - armorBreaker);
+  const { evasion, toughness } = characterProtection({
+    settings, finesse: finalStats.Finesse, armor: armorStats, shield: shieldStats, useShield,
+  });
   React.useEffect(() => {
     const trackedCombatItems = [...equippedWeapons.filter(weapon => weapon.name !== UNARMED_WEAPON_NAME).map(weapon => ({
       name: weapon.name,
@@ -2292,6 +2274,7 @@ function App() {
   }
   const [background, setBackground] = React.useState(DEFAULT_BACKGROUND);
   React.useEffect(() => {
+    if (CAMPAIGN_VIEW) return;
     const savedExpansions = localStorage.getItem("characterSheet_expansions");
     if (!savedExpansions) return;
     try {
@@ -2304,6 +2287,7 @@ function App() {
     }
   }, []);
   React.useEffect(() => {
+    if (CAMPAIGN_VIEW) return;
     localStorage.setItem("characterSheet_expansions", JSON.stringify(expansions));
   }, [expansions]);
   function importExpansionFile() {
@@ -2351,9 +2335,10 @@ function App() {
   const [isCloudBusy, setIsCloudBusy] = React.useState(false);
   const [saveTarget, setSaveTarget] = React.useState({ slot: INITIAL_SAVE_SLOT, cloud: CLOUD_SAVE_ENABLED });
   const [cloudConflict, setCloudConflict] = React.useState(false);
-  const cloudSync = React.useRef({ etag: null, shared: false, baseline: null, capture: false, pending: false });
+  const cloudSavePath = CAMPAIGN_SAVE_PATH ?? (saveTarget.cloud ? `/pirate-character-sheet/saves/${saveTarget.slot}` : null);
+  const cloudSync = React.useRef({ etag: null, shared: false, baseline: null, capture: false, pending: false, canEdit: false });
   const draft = React.useRef(null);
-  draft.current = saveTarget.cloud ? JSON.stringify(buildSaveData()) : null;
+  draft.current = cloudSavePath ? JSON.stringify(buildSaveData()) : null;
 
   function buildSaveData() {
     return {
@@ -2369,6 +2354,7 @@ function App() {
       settings,
       armor,
       shield,
+      useShield,
       activeConditions,
       equippedWeapons,
       inventoryWeapons,
@@ -2418,7 +2404,8 @@ function App() {
     });
     setArmor(nextData.armor ?? "No Armor");
     setShield(nextData.shield ?? "No Shield");
-    setActiveConditions(nextData.activeConditions ?? []);
+    setUseShield(nextData.useShield ?? true);
+    setActiveConditions(conditionEntries(nextData.activeConditions));
     setEquippedWeapons((nextData.equippedWeapons ?? []).filter(w => w?.name !== UNARMED_WEAPON_NAME));
     setInventoryWeapons((nextData.inventoryWeapons ?? []).filter(w => w?.name !== UNARMED_WEAPON_NAME));
     setHealth(nextData.health ?? 0);
@@ -2437,9 +2424,10 @@ function App() {
   }
 
   async function saveToSlot() {
-    const { slot, cloud } = saveTarget;
+    if ((CAMPAIGN_VIEW && !campaignCanEdit) || cloudSync.current.pending) return false;
+    const { slot } = saveTarget;
     const data = { ...buildSaveData(), timestamp: Date.now() };
-    if (cloud) {
+    if (cloudSavePath) {
       const sync = cloudSync.current;
       const beforeSave = draft.current;
       sync.pending = true;
@@ -2448,7 +2436,7 @@ function App() {
         const {
           response,
           payload
-        } = await fetchPirateJson(`/pirate-character-sheet/saves/${slot}`, {
+        } = await fetchPirateJson(cloudSavePath, {
           method: "POST",
           headers: sync.etag ? { "If-Match": sync.etag } : undefined,
           body: JSON.stringify({
@@ -2456,15 +2444,18 @@ function App() {
           })
         });
         if (!response.ok) {
+          if (CAMPAIGN_VIEW && [403, 404].includes(response.status)) {
+            clearCampaignAccess(response.status === 404 ? payload.message : "");
+          }
           if (response.status === 412) setCloudConflict(true);
-          setSaveMessage(payload.message || `Failed to save ${slot} to the cloud`);
+          setSaveMessage(payload.message || "Could not save the character.");
           return false;
         }
         sync.etag = payload.etag ?? null;
         sync.shared = Boolean(payload.shared);
         sync.baseline = beforeSave;
-        console.log(`Cloud saved to ${slot}`, data);
-        setSaveMessage(`Cloud saved to ${slot}`);
+        sync.serverCharacter = data;
+        setSaveMessage(CAMPAIGN_VIEW ? "Campaign character saved." : `Cloud saved to ${slot}`);
         return true;
       } catch (error) {
         console.error("Cloud save failed", error);
@@ -2496,9 +2487,68 @@ function App() {
 
   function applyCloudSnapshot(payload) {
     Object.assign(cloudSync.current, {
-      etag: payload.etag, shared: Boolean(payload.shared), baseline: null, capture: true,
+      etag: payload.etag, shared: Boolean(payload.shared), baseline: null, capture: true, serverCharacter: payload.character,
     });
     applySaveData(payload.character);
+    setCloudConflict(false);
+  }
+
+  function applyConditionSnapshot(payload, savedConditionChange = false) {
+    const sync = cloudSync.current;
+    if (!sync.serverCharacter || sync.baseline === null) return false;
+    const { activeConditions: previousConditions, ...saved } = sync.serverCharacter;
+    const { activeConditions: nextConditions, ...remote } = payload.character;
+    const baseline = JSON.parse(sync.baseline);
+    if (!savedConditionChange && (JSON.stringify(previousConditions) === JSON.stringify(nextConditions) ||
+      JSON.stringify(baseline.activeConditions) !== JSON.stringify(JSON.parse(draft.current).activeConditions))) return false;
+    if (!savedConditionChange && JSON.stringify(saved) !== JSON.stringify(remote)) return false;
+    const conditions = conditionEntries(nextConditions);
+    if (JSON.stringify(saved) === JSON.stringify(remote)) {
+      sync.etag = payload.etag;
+      sync.shared = Boolean(payload.shared);
+      sync.serverCharacter = payload.character;
+      sync.baseline = JSON.stringify({ ...baseline, activeConditions: conditions });
+      setCloudConflict(false);
+    } else {
+      setCloudConflict(true);
+    }
+    setActiveConditions(conditions);
+    return true;
+  }
+
+  async function postConditionChange(body) {
+    const sync = cloudSync.current;
+    if (sync.pending || !sync.canEdit || !sync.etag) return false;
+    sync.pending = true;
+    setConditionsBusy(true);
+    setConditionError("");
+    try {
+      const { response, payload } = await fetchPirateJson(cloudSavePath + "/conditions", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(payload.message || "Could not update the condition.");
+      if (!applyConditionSnapshot(payload, true)) applyCloudSnapshot(payload);
+      return true;
+    } catch (problem) {
+      setConditionError(problem.message);
+      return false;
+    } finally {
+      sync.pending = false;
+      setConditionsBusy(false);
+    }
+  }
+
+  function setCampaignAccess({ canEdit }) {
+    cloudSync.current.canEdit = canEdit;
+    setCampaignCanEdit(canEdit);
+    setCampaignStatus("");
+  }
+
+  function clearCampaignAccess(message) {
+    Object.assign(cloudSync.current, { etag: null, capture: false, baseline: null, canEdit: false, serverCharacter: null });
+    setCampaignCanEdit(false);
+    setCampaignStatus(message ?? "This character is unavailable to your account.");
     setCloudConflict(false);
   }
 
@@ -2508,8 +2558,12 @@ function App() {
     sync.pending = true;
     setIsCloudBusy(true);
     try {
-      const { response, payload } = await fetchPirateJson(`/pirate-character-sheet/saves/${saveTarget.slot}`);
-      if (!response.ok) throw new Error(payload.message || "Could not load the latest cloud save.");
+      const { response, payload } = await fetchPirateJson(cloudSavePath);
+      if (!response.ok) {
+        if (CAMPAIGN_VIEW && response.status === 404) clearCampaignAccess(payload.message);
+        throw new Error(payload.message || "Could not load the latest cloud save.");
+      }
+      if (CAMPAIGN_VIEW) setCampaignAccess(payload);
       applyCloudSnapshot(payload);
       setSaveMessage("Loaded the latest cloud save.");
     } catch (error) {
@@ -2564,6 +2618,7 @@ function App() {
     return () => clearTimeout(t);
   }, [saveMessage]);
   React.useEffect(() => {
+    if (CAMPAIGN_VIEW) return;
     const controller = new AbortController();
     loadFromSlot(INITIAL_SAVE_SLOT, controller.signal);
     return () => controller.abort();
@@ -2571,27 +2626,46 @@ function App() {
   React.useEffect(() => {
     const sync = cloudSync.current;
     if (!sync.capture) return;
-    const frame = requestAnimationFrame(() => {
+    function captureDraft() {
       sync.baseline = draft.current;
       sync.capture = false;
-    });
+    }
+    if (CAMPAIGN_VIEW) {
+      // Background tabs can poll for campaign updates without receiving animation frames.
+      const timer = setTimeout(captureDraft, 0);
+      return () => clearTimeout(timer);
+    }
+    const frame = requestAnimationFrame(captureDraft);
     return () => cancelAnimationFrame(frame);
   });
   React.useEffect(() => {
-    if (!saveTarget.cloud) return;
+    if (!cloudSavePath) return;
     const controller = new AbortController();
     const sync = cloudSync.current;
     let checking = false;
-    const timer = setInterval(async () => {
-      if (checking || sync.pending || sync.capture || document.hidden || !sync.etag) return;
+    async function refreshSheet() {
+      if (checking || sync.pending || sync.capture || (!CAMPAIGN_VIEW && (document.hidden || !sync.etag))) return;
       const revision = sync.etag;
       checking = true;
       try {
-        const { response, payload } = await fetchPirateJson(`/pirate-character-sheet/saves/${saveTarget.slot}`, { signal: controller.signal });
-        if (!response.ok || controller.signal.aborted || sync.pending || sync.etag !== revision) return;
+        const { response, payload } = await fetchPirateJson(cloudSavePath, { signal: controller.signal });
+        if (controller.signal.aborted || sync.pending || sync.etag !== revision) return;
+        if (!response.ok) {
+          if (CAMPAIGN_VIEW && [403, 404].includes(response.status)) clearCampaignAccess(payload.message);
+          return;
+        }
+        if (CAMPAIGN_VIEW) {
+          const downgrade = sync.canEdit && !payload.canEdit;
+          setCampaignAccess(payload);
+          if (!revision || downgrade || (!payload.canEdit && payload.etag !== revision)) {
+            applyCloudSnapshot(payload);
+            return;
+          }
+        }
         if (payload.etag === revision) {
           sync.shared = Boolean(payload.shared);
         } else if (sync.shared || payload.shared) {
+          if (applyConditionSnapshot(payload)) return;
           if (sync.baseline === null || sync.baseline !== draft.current) {
             setCloudConflict(true);
           } else {
@@ -2600,17 +2674,22 @@ function App() {
           }
         }
       } catch {
-        // The next check can recover from a temporary connection failure.
+        if (CAMPAIGN_VIEW && !revision && !controller.signal.aborted) {
+          setCampaignStatus("Could not reach the campaign. Retrying…");
+        }
       } finally {
         checking = false;
       }
-    }, 3000);
+    }
+    if (CAMPAIGN_VIEW) refreshSheet();
+    const timer = setInterval(refreshSheet, 3000);
     return () => {
       clearInterval(timer);
       controller.abort();
     };
-  }, [saveTarget]);
+  }, [cloudSavePath]);
   React.useEffect(() => {
+    if (CAMPAIGN_VIEW) return;
     function followCloudSave(event) {
       if (event.origin !== window.location.origin || event.source !== window.parent) return;
       if (event.data?.type === "pirate-character-sheet-cloud-save" && characterSlotPattern.test(event.data.slot)) {
@@ -2634,12 +2713,17 @@ function App() {
     }
     return () => document.body.classList.remove("dark-mode");
   }, [settings.darkMode]);
-  return React.createElement("div", {
-    className: "app",
+  if (CAMPAIGN_VIEW && campaignStatus) return React.createElement("p", {
+    className: "campaignSheetStatus", role: "status"
+  }, campaignStatus);
+  const artworkPath = cloudSavePath && cloudSync.current.etag ? API_URL + cloudSavePath + "/token-artwork" : null;
+
+  return React.createElement(CampaignEditing.Provider, { value: campaignCanEdit }, React.createElement("div", {
+    className: COMPACT_VIEW ? "app compact-sheet" : "app",
     style: {
       "--left-width": isLeftOpen ? "320px" : "60px"
     }
-  }, React.createElement("button", {
+  }, (!CAMPAIGN_VIEW || campaignCanEdit) && sheetElement("button", {
     type: "button",
     onClick: () => setIsSettingsDialogOpen(true),
     style: {
@@ -2690,7 +2774,7 @@ function App() {
     useShield: useShield,
     equippedWeapons: equippedWeapons,
     activeConditions: activeConditions
-  }), React.createElement(LeftPanel, {
+  }), !COMPACT_VIEW && React.createElement(LeftPanel, {
     finalStats: finalStats,
     levelStats: levelStats,
     setLevelStats: setLevelStats,
@@ -2704,6 +2788,13 @@ function App() {
     isOpen: isLeftOpen,
     toggleOpen: () => setIsLeftOpen(prev => !prev)
   }), React.createElement(MainPage, {
+    tokenArtwork: cloudSavePath && React.createElement(window.PirateTokenArtwork, {
+      key: artworkPath,
+      path: artworkPath,
+      canEdit: !CAMPAIGN_VIEW || campaignCanEdit,
+      saveHint: isCloudBusy ? null : "Save this character to Cloud Saves to upload a character image.",
+      asPanel: true,
+    }),
     finalStats: finalStats,
     classCounts: classCounts,
     skillTotals: skillTotals,
@@ -2725,6 +2816,8 @@ function App() {
     setSettings: setSettings,
     conditions: conditions,
     activeConditions: activeConditions,
+    conditionsBusy,
+    conditionError,
     conditionChoice: conditionChoice,
     setConditionChoice: setConditionChoice,
     addCondition: addCondition,
@@ -2779,7 +2872,10 @@ function App() {
     exportExpansions: exportExpansions
   }), React.createElement("div", {
     className: "saveBar"
-  }, React.createElement("span", null, saveTarget.cloud ? "Cloud Saves" : "Local Saves"), React.createElement("button", {
+  }, React.createElement("span", null, CAMPAIGN_VIEW
+    ? (campaignCanEdit ? "Campaign sheet" : "Campaign sheet · View only")
+    : saveTarget.cloud ? "Cloud Saves" : "Local Saves"),
+  (!CAMPAIGN_VIEW || campaignCanEdit) && sheetElement("button", {
     onClick: () => saveToSlot(),
     disabled: isCloudBusy || cloudConflict
   }, isCloudBusy ? "Please wait..." : "Save"), saveMessage && React.createElement("div", {
@@ -2787,10 +2883,10 @@ function App() {
   }, saveMessage)), cloudConflict && React.createElement("aside", {
     className: "cloudSaveConflict",
     role: "status"
-  }, "The cloud sheet changed while you were editing.", React.createElement("button", {
+  }, "The cloud sheet changed while you were editing.", sheetElement("button", {
     type: "button",
     disabled: isCloudBusy,
     onClick: reloadCloudSave
-  }, "Load Latest")));
+  }, "Load Latest"))));
 }
 ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App, null));

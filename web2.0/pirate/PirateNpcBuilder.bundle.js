@@ -1,8 +1,11 @@
+import { characterStats, npcResourceMaxima } from "./character-files.js";
+import { createSheetChatPoster, ShareAbilityButton, SheetAttackDialog, SheetInitiativeButton, SheetRollDialog, usePerformAction } from "./campaign-sheet-chat.js";
+
 const { useEffect, useMemo, useRef, useState } = React;
 const h = React.createElement;
 
-const STAT_NAMES = ["Brawn", "Finesse", "Grit", "Awareness", "Brains", "Swagger"];
-const SIDE_STAT_NAMES = ["Health", "Endurance", "Evasion", "Toughness", "Speed"];
+const STAT_NAMES = Object.keys(characterStats);
+const SIDE_STAT_NAMES = ["Health", "Endurance", "Evasion", "Toughness", "Speed", "Initiative"];
 const NPC_TYPE_OPTIONS = ["Human", "Undead", "Monster", "Beast"];
 const NPC_LIBRARY_FILTER_STATS = [...STAT_NAMES, "Health", "Endurance", "Evasion", "Toughness", "Normal Move", "Dash Move"];
 const NPC_LIBRARY_DIFFICULTY_MAXIMUM = 20;
@@ -37,8 +40,44 @@ function getDefaultApiUrl() {
   return origin;
 }
 
-const API_URL = getDefaultApiUrl();
+const CAMPAIGN_ID = PAGE_PARAMS.get("campaign");
+const CAMPAIGN_NPC_ID = PAGE_PARAMS.get("npc");
+const CAMPAIGN_NPC_PATH = CAMPAIGN_ID && CAMPAIGN_NPC_ID
+  ? `/pirate-campaigns/campaigns/${encodeURIComponent(CAMPAIGN_ID)}/npcs/${encodeURIComponent(CAMPAIGN_NPC_ID)}`
+  : null;
+const COMPACT_VIEW = Boolean(CAMPAIGN_NPC_PATH) && PAGE_PARAMS.get("compact") === "1";
+const postSheetChat = COMPACT_VIEW ? createSheetChatPoster(CAMPAIGN_ID, { npcId: CAMPAIGN_NPC_ID }) : null;
+const API_URL = CAMPAIGN_NPC_PATH ? window.location.origin : getDefaultApiUrl();
+const PRIVATE_NPCS_PATH = API_URL + "/pirate-system/npc-saves";
 const CUSTOM_OPTION_VALUE = "__custom__";
+
+async function requestPrivateNpc(id, { method = "GET", npc, etag } = {}) {
+  const headers = {};
+  if (npc) headers["Content-Type"] = "application/json";
+  if (etag) headers["If-Match"] = etag;
+  const response = await fetch(PRIVATE_NPCS_PATH + (id ? "/" + encodeURIComponent(id) : ""), {
+    method, headers, credentials: "include", body: npc ? JSON.stringify({ npc }) : undefined,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message || "Unable to access My NPCs.");
+  return data;
+}
+
+async function requestCampaignNpc(options) {
+  const response = await fetch(CAMPAIGN_NPC_PATH, { credentials: "include", ...options });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.message || "Unable to open this campaign NPC.");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+// The builder derives these fields from the scores, equipment, and overrides.
+function npcDraftSignature({ sideStats, speed, ...draft }) {
+  return JSON.stringify(draft);
+}
 
 function makeInitialStats(names) {
   return names.reduce((values, statName) => ({
@@ -180,15 +219,15 @@ function NpcLibraryRange({ name, label = name, min, max, sliderMaximum, onChange
 
 function getNpcFilterStatValue(entry, statName) {
   if (STAT_NAMES.includes(statName)) {
-    return Number(entry?.stats?.[statName]);
+    return Number(entry?.stats?.[statName] ?? 0);
   }
   if (statName === "Normal Move") {
-    return Number(entry?.speed?.normalMove);
+    return Number(entry?.speed?.normalMove ?? 0);
   }
   if (statName === "Dash Move") {
-    return Number(entry?.speed?.dashMove);
+    return Number(entry?.speed?.dashMove ?? 0);
   }
-  return Number(entry?.sideStats?.[statName]);
+  return Number(entry?.sideStats?.[statName] ?? 0);
 }
 
 function createNpcLibraryItemFilters() {
@@ -262,6 +301,7 @@ function NpcBuilderApp() {
     Endurance: null,
     Evasion: null,
     Toughness: null,
+    Initiative: null,
     normalMove: null,
     dashMove: null
   });
@@ -347,6 +387,8 @@ function NpcBuilderApp() {
   const [abilityMessage, setAbilityMessage] = useState("Loading NPC abilities...");
   const [footerMessage, setFooterMessage] = useState("");
   const [equipmentEditEnabled, setEquipmentEditEnabled] = useState(false);
+  const [rollDialog, setRollDialog] = useState(null);
+  const [attackWeapon, setAttackWeapon] = useState(null);
   const [npcLibrary, setNpcLibrary] = useState([]);
   const [npcLibrarySearch, setNpcLibrarySearch] = useState("");
   const [npcLibraryOpen, setNpcLibraryOpen] = useState(false);
@@ -360,6 +402,12 @@ function NpcBuilderApp() {
   const [npcLibraryItemFilters, setNpcLibraryItemFilters] = useState(() => createNpcLibraryItemFilters());
   const [npcLibraryMessage, setNpcLibraryMessage] = useState("Loading NPC compendium...");
   const [canSaveToNpcCompendium, setCanSaveToNpcCompendium] = useState(false);
+  const [compendiumNpcKey, setCompendiumNpcKey] = useState(null);
+  const [npcLibrarySource, setNpcLibrarySource] = useState("compendium");
+  const [privateNpcs, setPrivateNpcs] = useState([]);
+  const [privateNpc, setPrivateNpc] = useState(null);
+  const [privateNpcBusy, setPrivateNpcBusy] = useState(false);
+  const [privateNpcMessage, setPrivateNpcMessage] = useState("");
   const [stats, setStats] = useState(() => makeInitialStats(STAT_NAMES));
   const [sideStats, setSideStats] = useState(() => makeInitialStats(SIDE_STAT_NAMES));
   const [speed, setSpeed] = useState({
@@ -378,6 +426,36 @@ function NpcBuilderApp() {
     description: ""
   });
   const importInputRef = useRef(null);
+  const campaignSync = useRef({ etag: null, canEdit: false, baseline: null, capture: false, saving: false });
+  const campaignDraft = useRef(null);
+  const [campaignStatus, setCampaignStatus] = useState("Loading campaign NPC…");
+  const [canEditCampaignNpc, setCanEditCampaignNpc] = useState(false);
+  const [campaignNpcEndurance, setCampaignNpcEndurance] = useState(null);
+  const [actionTarget, setActionTarget] = useState(undefined);
+  const actionEndurance = actionTarget ? actionTarget.endurance : campaignNpcEndurance;
+  const action = usePerformAction({
+    post: postSheetChat, endurance: actionEndurance, target: actionTarget,
+    onPerformed(endurance) {
+      if (actionTarget) {
+        setActionTarget(current => current?.tokenId === actionTarget.tokenId && current.endurance === actionEndurance
+          ? { ...current, endurance } : current);
+      } else setCampaignNpcEndurance(endurance);
+    },
+  });
+  const canPerformActions = COMPACT_VIEW && actionTarget !== undefined && Number.isFinite(actionEndurance) &&
+    Boolean(actionTarget || canEditCampaignNpc);
+
+  useEffect(() => {
+    if (!COMPACT_VIEW) return;
+    function receiveTarget(event) {
+      if (event.source === window.parent && event.origin === window.location.origin &&
+        event.data?.type === "pirate-npc-action-target") setActionTarget(event.data.target);
+    }
+    window.addEventListener("message", receiveTarget);
+    return () => window.removeEventListener("message", receiveTarget);
+  }, []);
+  const [campaignSaving, setCampaignSaving] = useState(false);
+  const [campaignConflict, setCampaignConflict] = useState(false);
 
   const applyNpcSnapshot = snapshot => {
     setName(String(snapshot?.name || ""));
@@ -419,6 +497,7 @@ function NpcBuilderApp() {
       Endurance: null,
       Evasion: null,
       Toughness: null,
+      Initiative: null,
       normalMove: null,
       dashMove: null,
       ...(snapshot?.sideStatOverrides && typeof snapshot.sideStatOverrides === "object" ? snapshot.sideStatOverrides : {})
@@ -448,7 +527,7 @@ function NpcBuilderApp() {
       setNpcCompendiumWeapons(nextNpcWeapons);
       setActionAbilities(nextActionAbilities);
       setPassiveAbilities(nextPassiveAbilities);
-      setNpcLibrary(nextNpcLibrary);
+      if (!CAMPAIGN_NPC_PATH) setNpcLibrary(nextNpcLibrary);
       setAbilityMessage("");
       setNpcLibraryMessage("");
       return data;
@@ -476,8 +555,10 @@ function NpcBuilderApp() {
       setShields(nextShields);
       setWeapons(nextWeapons);
       setEquipmentProperties(nextEquipmentProperties);
-      setSelectedArmorName(currentName => currentName || nextArmors[0]?.name || "");
-      setSelectedShieldName(currentName => currentName || nextShields.find(shield => shield.name === "No Shield")?.name || nextShields[0]?.name || "");
+      if (!CAMPAIGN_NPC_PATH) {
+        setSelectedArmorName(currentName => currentName || nextArmors[0]?.name || "");
+        setSelectedShieldName(currentName => currentName || nextShields.find(shield => shield.name === "No Shield")?.name || nextShields[0]?.name || "");
+      }
       setCompendiumMessage("");
     }).catch(() => {
       if (!ignore) setCompendiumMessage("Unable to load compendium equipment.");
@@ -493,6 +574,7 @@ function NpcBuilderApp() {
   }, []);
 
   useEffect(() => {
+    if (CAMPAIGN_NPC_PATH) return;
     let ignore = false;
 
     fetch(`${API_URL}/pirate-system/access?ts=${Date.now()}`, {
@@ -520,13 +602,15 @@ function NpcBuilderApp() {
   const weaponOptions = useMemo(() => mergeNamedRecords(weapons, npcCompendiumWeapons, customWeapons), [weapons, npcCompendiumWeapons, customWeapons]);
   const actionAbilityOptions = useMemo(() => [...actionAbilities, ...customActionAbilities], [actionAbilities, customActionAbilities]);
   const passiveAbilityOptions = useMemo(() => [...passiveAbilities, ...customPassiveAbilities], [passiveAbilities, customPassiveAbilities]);
+  const showingPrivateNpcs = npcLibrarySource === "private";
+  const libraryEntries = showingPrivateNpcs ? privateNpcs : npcLibrary;
   const npcLibraryItemFilterOptions = useMemo(() => NPC_LIBRARY_ITEM_FILTERS.reduce((options, filterConfig) => {
-    const values = Array.from(new Set(npcLibrary.flatMap(entry => getNpcLibraryItemFilterValues(entry, filterConfig.key)))).sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+    const values = Array.from(new Set(libraryEntries.flatMap(entry => getNpcLibraryItemFilterValues(entry, filterConfig.key)))).sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
     return {
       ...options,
       [filterConfig.key]: values
     };
-  }, {}), [npcLibrary]);
+  }, {}), [libraryEntries]);
   const filteredNpcLibrary = useMemo(() => {
     const searchValue = npcLibrarySearch.trim().toLowerCase();
     const difficultyMin = parseOptionalNumber(npcLibraryDifficultyMin);
@@ -538,7 +622,7 @@ function NpcBuilderApp() {
       max: parseOptionalNumber(npcLibraryStatRanges?.[statName]?.max)
     })).filter(range => range.min !== null || range.max !== null);
 
-    const nextEntries = npcLibrary.filter(entry => {
+    const nextEntries = libraryEntries.filter(entry => {
       const difficultyValue = Number(entry?.difficulty);
       const matchesSearch = !searchValue || [entry?.name, entry?.difficulty].some(value => String(value || "").toLowerCase().includes(searchValue));
       const matchesType = !hasTypeFilters || npcLibraryTypeFilters.includes(String(entry?.npcType || ""));
@@ -592,7 +676,7 @@ function NpcBuilderApp() {
     });
 
     return nextEntries;
-  }, [npcLibrary, npcLibrarySearch, npcLibraryDifficultyMin, npcLibraryDifficultyMax, npcLibraryStatRanges, npcLibraryTypeFilters, npcLibraryItemFilters, npcLibrarySortField, npcLibrarySortDirection]);
+  }, [libraryEntries, npcLibrarySearch, npcLibraryDifficultyMin, npcLibraryDifficultyMax, npcLibraryStatRanges, npcLibraryTypeFilters, npcLibraryItemFilters, npcLibrarySortField, npcLibrarySortDirection]);
   const selectedArmor = useMemo(() => {
     const armor = armorOptions.find(entry => entry.name === selectedArmorName) || null;
     return mergeNpcRecord(armor, armor ? armorOverrides[armor.name] : null);
@@ -680,6 +764,117 @@ function NpcBuilderApp() {
     passiveAbilityOverrides,
     sideStatOverrides
   });
+
+  if (CAMPAIGN_NPC_PATH) campaignDraft.current = exportNpcSnapshot();
+
+  function applyCampaignNpc(data) {
+    Object.assign(campaignSync.current, { etag: data.etag, capture: true });
+    applyNpcSnapshot(data.npc);
+    setCampaignConflict(false);
+  }
+
+  function setCampaignNpcAccess({ canEdit, combatEndurance }) {
+    if (campaignSync.current.canEdit !== canEdit && (!COMPACT_VIEW || !canEdit)) setEquipmentEditEnabled(canEdit);
+    campaignSync.current.canEdit = canEdit;
+    setCanEditCampaignNpc(canEdit);
+    setCampaignNpcEndurance(combatEndurance ?? null);
+  }
+
+  function removeCampaignNpcAccess(message) {
+    Object.assign(campaignSync.current, { etag: null, baseline: null, capture: false });
+    setCampaignNpcAccess({ canEdit: false });
+    setCampaignConflict(false);
+    setCampaignStatus(message);
+  }
+
+  useEffect(() => {
+    const sync = campaignSync.current;
+    if (!sync.capture) return;
+    sync.baseline = npcDraftSignature(campaignDraft.current);
+    sync.capture = false;
+  });
+
+  useEffect(() => {
+    if (!CAMPAIGN_NPC_PATH) return;
+    const controller = new AbortController();
+    const sync = campaignSync.current;
+    let checking = false;
+    async function refreshNpc() {
+      if (checking || sync.saving || sync.capture) return;
+      const etag = sync.etag;
+      checking = true;
+      try {
+        const data = await requestCampaignNpc({ signal: controller.signal });
+        if (controller.signal.aborted || sync.saving || sync.etag !== etag) return;
+        const downgrade = sync.canEdit && !data.canEdit;
+        setCampaignNpcAccess(data);
+        setCampaignStatus("");
+        if (!etag || downgrade || (data.etag !== etag &&
+          (!data.canEdit || sync.baseline === npcDraftSignature(campaignDraft.current)))) {
+          applyCampaignNpc(data);
+        } else if (data.etag !== etag) {
+          setCampaignConflict(true);
+        }
+      } catch (error) {
+        if (controller.signal.aborted || sync.saving || sync.etag !== etag) return;
+        if ([403, 404].includes(error.status)) removeCampaignNpcAccess(error.message);
+        else if (!etag) setCampaignStatus("Could not load the campaign NPC. Retrying…");
+      } finally {
+        checking = false;
+      }
+    }
+    refreshNpc();
+    const timer = setInterval(refreshNpc, 3000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, []);
+
+  async function saveCampaignNpc() {
+    const sync = campaignSync.current;
+    if (!sync.canEdit || !sync.etag || sync.saving) return;
+    const npc = campaignDraft.current;
+    sync.saving = true;
+    setCampaignSaving(true);
+    try {
+      const data = await requestCampaignNpc({
+        method: "POST",
+        headers: { "Content-Type": "application/json", "If-Match": sync.etag },
+        body: JSON.stringify({ npc }),
+      });
+      sync.etag = data.etag;
+      sync.baseline = npcDraftSignature(npc);
+      setFooterMessage("Campaign NPC saved.");
+    } catch (error) {
+      if (error.status === 412) setCampaignConflict(true);
+      if (error.status === 404) removeCampaignNpcAccess(error.message);
+      if (error.status === 403) removeCampaignNpcAccess("");
+      setFooterMessage(error.message);
+    } finally {
+      sync.saving = false;
+      setCampaignSaving(false);
+    }
+  }
+
+  async function reloadCampaignNpc() {
+    if (!window.confirm("Load the latest NPC and replace your unsaved changes?")) return;
+    const sync = campaignSync.current;
+    sync.saving = true;
+    setCampaignSaving(true);
+    try {
+      const data = await requestCampaignNpc();
+      setCampaignNpcAccess(data);
+      applyCampaignNpc(data);
+      setFooterMessage("Loaded the latest campaign NPC.");
+    } catch (error) {
+      if ([403, 404].includes(error.status)) removeCampaignNpcAccess(error.message);
+      setFooterMessage(error.message);
+    } finally {
+      sync.saving = false;
+      setCampaignSaving(false);
+    }
+  }
   const handleExportNpc = () => {
     try {
       const payload = JSON.stringify(exportNpcSnapshot(), null, 2);
@@ -706,6 +901,8 @@ function NpcBuilderApp() {
     try {
       const rawText = await file.text();
       const data = JSON.parse(rawText);
+      setPrivateNpc(null);
+      setCompendiumNpcKey(null);
       applyNpcSnapshot(data);
       setFooterMessage("NPC imported.");
     } catch (_error) {
@@ -733,8 +930,96 @@ function NpcBuilderApp() {
     });
   };
   const loadNpcFromLibrary = npcSnapshot => {
+    setPrivateNpc(null);
+    setCompendiumNpcKey(npcSnapshot.name.trim().toLowerCase());
     applyNpcSnapshot(npcSnapshot);
     setFooterMessage(`${String(npcSnapshot?.name || "NPC")} loaded from the compendium.`);
+  };
+
+  const refreshPrivateNpcs = async () => {
+    setPrivateNpcMessage("Loading My NPCs…");
+    setPrivateNpcBusy(true);
+    try {
+      const { npcs } = await requestPrivateNpc();
+      setPrivateNpcs(npcs);
+      setPrivateNpcMessage("");
+    } catch (error) {
+      setPrivateNpcMessage(error.message);
+    } finally {
+      setPrivateNpcBusy(false);
+    }
+  };
+
+  const selectLibrarySource = source => {
+    if (source === npcLibrarySource) return;
+    setNpcLibrarySource(source);
+    setNpcLibraryFiltersOpen(false);
+    setNpcLibrarySearch("");
+    clearNpcLibraryFilters();
+    if (source === "private") refreshPrivateNpcs();
+  };
+
+  const loadPrivateNpc = async id => {
+    setPrivateNpcBusy(true);
+    try {
+      const { npc, etag } = await requestPrivateNpc(id);
+      applyNpcSnapshot(npc);
+      setPrivateNpc({ id, etag });
+      setCompendiumNpcKey(null);
+      setFooterMessage(`${npc.name} loaded from My NPCs.`);
+    } catch (error) {
+      setFooterMessage(error.message);
+    } finally {
+      setPrivateNpcBusy(false);
+    }
+  };
+
+  const startNewNpc = () => {
+    setPrivateNpc(null);
+    setCompendiumNpcKey(null);
+    applyNpcSnapshot({
+      selectedArmorName: armors[0]?.name,
+      selectedShieldName: shields.find(shield => shield.name === "No Shield")?.name ?? shields[0]?.name,
+    });
+    setEquipmentEditEnabled(true);
+    setFooterMessage("New NPC ready to edit.");
+  };
+
+  const savePrivateNpc = async () => {
+    const npc = exportNpcSnapshot();
+    if (!npc.name.trim()) {
+      setFooterMessage("Name this NPC before saving it to My NPCs.");
+      return;
+    }
+    setPrivateNpcBusy(true);
+    try {
+      const { id, etag, npc: savedNpc } = await requestPrivateNpc(privateNpc?.id, {
+        method: "POST", npc, etag: privateNpc?.etag,
+      });
+      setPrivateNpc({ id, etag });
+      setPrivateNpcs(items => [...items.filter(item => item.id !== id), { ...savedNpc, id }]);
+      setPrivateNpcMessage("");
+      setFooterMessage("NPC saved to My NPCs.");
+    } catch (error) {
+      setFooterMessage(error.message);
+    } finally {
+      setPrivateNpcBusy(false);
+    }
+  };
+
+  const deletePrivateNpc = async () => {
+    if (!privateNpc || !window.confirm("Delete this NPC from My NPCs?")) return;
+    setPrivateNpcBusy(true);
+    try {
+      await requestPrivateNpc(privateNpc.id, { method: "DELETE", etag: privateNpc.etag });
+      setPrivateNpcs(items => items.filter(item => item.id !== privateNpc.id));
+      startNewNpc();
+      setFooterMessage("NPC removed from My NPCs.");
+    } catch (error) {
+      setFooterMessage(error.message);
+    } finally {
+      setPrivateNpcBusy(false);
+    }
   };
   const toggleNpcLibraryTypeFilter = typeName => {
     setNpcLibraryTypeFilters(previousTypes => previousTypes.includes(typeName) ? previousTypes.filter(currentType => currentType !== typeName) : [...previousTypes, typeName]);
@@ -811,6 +1096,7 @@ function NpcBuilderApp() {
       setActionAbilities(Array.isArray(data?.npcActionAbilities) ? data.npcActionAbilities : []);
       setPassiveAbilities(Array.isArray(data?.npcPassiveAbilities) ? data.npcPassiveAbilities : []);
       await loadNpcCompendium();
+      setCompendiumNpcKey(data.npc.name.trim().toLowerCase());
       setNpcLibraryMessage(data?.message || "NPC saved to the compendium.");
       setFooterMessage(data?.message || "NPC saved to the compendium.");
     } catch (error) {
@@ -1722,7 +2008,10 @@ function NpcBuilderApp() {
         key: `${weapon.name}-name`
       }, h("span", {
         className: "npcWeaponHeader"
-      }, h("span", null, weapon.name))),
+      }, h("span", null, weapon.name), COMPACT_VIEW && h("button", {
+        type: "button", className: "npcSecondaryButton npcWeaponAttack", "aria-haspopup": "dialog",
+        "aria-label": `Attack with ${weapon.name}`, onClick: () => setAttackWeapon(weapon),
+      }, "Attack"))),
       ...weaponTableColumns.map(([label, getValue]) => h("td", {
         key: `${weapon.name}-${label}`
       }, getValue(weapon))),
@@ -1808,7 +2097,29 @@ function NpcBuilderApp() {
     className: "npcSecondaryButton",
     onClick: () => setEditingWeaponName("")
   }, "Cancel"))) : null;
-  const selectedActionAbilitiesTable = selectedActionAbilities.length > 0 ? h("div", {
+  function compactAbilityCards(abilities, { metadata, costsFor, onEdit, onRemove, canPerform = false }) {
+    return h("div", { className: "npcAbilityList" }, abilities.map(ability => {
+      const costs = costsFor(ability).filter(([, value]) => value != null && value !== "");
+      return h("article", { key: ability.name, className: "npcAbilityCard" },
+        h("div", { className: "npcAbilityHeader" },
+          h("h4", { className: "npcAbilityName" }, ability.name),
+          h(ShareAbilityButton, { ability, metadata, costs, post: postSheetChat, action: canPerform ? action : null })),
+        costs.length > 0 && h("dl", { className: "npcAbilityMeta" }, costs.map(([label, value]) =>
+          h("div", { key: label }, h("dt", null, label), h("dd", null, value)))),
+        ability.description && h("p", { className: "npcAbilityDescription" }, ability.description),
+        equipmentEditEnabled && h("div", { className: "npcInlineActions" },
+          h("button", { type: "button", className: "npcSecondaryButton", onClick: () => onEdit(ability) }, "Edit"),
+          h("button", { type: "button", className: "npcSecondaryButton", onClick: () => onRemove(ability.name) }, "Remove")));
+    }));
+  }
+
+  const selectedActionAbilitiesTable = COMPACT_VIEW && selectedActionAbilities.length
+    ? compactAbilityCards(selectedActionAbilities, {
+      metadata: "Active Ability",
+      canPerform: canPerformActions,
+      costsFor: ability => [["Action Cost", ability.actionCost], ["Endurance", ability.enduranceCost]],
+      onEdit: openActionAbilityEditor, onRemove: removeSelectedActionAbility,
+    }) : selectedActionAbilities.length > 0 ? h("div", {
     className: "npcWeaponTableWrap"
   }, h("table", {
     className: "npcWeaponInfoTable npcActionAbilityInfoTable"
@@ -1870,7 +2181,11 @@ function NpcBuilderApp() {
   ])) : h("div", {
     className: "npcMuted"
   }, actionAbilityOptions.length > 0 ? "Select an ability to add it." : "No NPC action abilities loaded.");
-  const selectedPassiveAbilitiesTable = selectedPassiveAbilities.length > 0 ? h("div", {
+  const selectedPassiveAbilitiesTable = COMPACT_VIEW && selectedPassiveAbilities.length
+    ? compactAbilityCards(selectedPassiveAbilities, {
+      metadata: "Passive Ability", costsFor: () => [],
+      onEdit: openPassiveAbilityEditor, onRemove: removeSelectedPassiveAbility,
+    }) : selectedPassiveAbilities.length > 0 ? h("div", {
     className: "npcWeaponTableWrap"
   }, h("table", {
     className: "npcWeaponInfoTable npcPassiveAbilityInfoTable"
@@ -2030,27 +2345,42 @@ function NpcBuilderApp() {
     className: "npcLibraryFilterPanel",
     onClick: event => event.stopPropagation()
   }, npcLibraryFilterPanelChildren)) : null;
+  const privateNpcActions = h("div", { className: "npcInlineActions" },
+    h("button", { type: "button", className: "npcSecondaryButton", disabled: privateNpcBusy, onClick: startNewNpc }, "New NPC"),
+    privateNpc && h("button", {
+      type: "button", className: "npcSecondaryButton", disabled: privateNpcBusy, onClick: deletePrivateNpc,
+    }, "Delete Saved NPC"),
+  );
+  const libraryMessage = showingPrivateNpcs ? privateNpcMessage : npcLibraryMessage;
+  const emptyLibraryMessage = showingPrivateNpcs ? "No private NPCs saved yet." : "No NPCs have been saved to the compendium yet.";
   const npcLibraryPanel = h("aside", {
-    className: `npcLibraryDock${npcLibraryOpen ? " isOpen" : ""}`
+    className: `builder-library-dock${npcLibraryOpen ? " is-open" : ""}`
   }, h("button", {
     type: "button",
-    className: "npcLibraryToggle",
+    className: "builder-library-toggle",
     onClick: () => setNpcLibraryOpen(isOpen => !isOpen),
     "aria-expanded": npcLibraryOpen
   }, npcLibraryOpen ? "Close NPCs" : "Open NPCs"), h("div", {
-    className: "npcLibraryPanel"
+    className: "builder-library-panel"
   }, h("div", {
     className: "npcSectionHeader"
   }, h("h2", {
     className: "npcSectionTitle"
-  }, "NPC Compendium"), h("div", {
+  }, "NPC Library"), h("div", {
     className: "npcInlineActions"
   }, h("button", {
     type: "button",
     className: "npcSecondaryButton",
     onClick: () => setNpcLibraryOpen(false),
-    title: "Collapse NPC Compendium"
-  }, "Minimize"))), h(React.Fragment, null, h("div", {
+    title: "Collapse NPC Library"
+  }, "Minimize"))), h("div", { className: "npcInlineActions", role: "group", "aria-label": "NPC library source" },
+  h("button", {
+    type: "button", className: "npcSecondaryButton", "aria-pressed": !showingPrivateNpcs,
+    disabled: privateNpcBusy, onClick: () => selectLibrarySource("compendium"),
+  }, "Compendium"), h("button", {
+    type: "button", className: "npcSecondaryButton", "aria-pressed": showingPrivateNpcs,
+    disabled: privateNpcBusy, onClick: () => selectLibrarySource("private"),
+  }, "My NPCs")), showingPrivateNpcs ? privateNpcActions : h("div", {
     className: "npcMuted"
   }, "Anyone can load these NPCs. Only writers can save to the compendium."), h("label", {
     className: "npcLabel"
@@ -2068,32 +2398,35 @@ function NpcBuilderApp() {
   }, npcLibraryFiltersOpen ? "Hide Filters" : "Filtered"), h("button", {
     type: "button",
     className: "npcSecondaryButton",
-    onClick: () => {
+    disabled: privateNpcBusy,
+    onClick: showingPrivateNpcs ? refreshPrivateNpcs : () => {
       loadNpcCompendium().then(() => {
         setFooterMessage("NPC compendium refreshed.");
       }).catch(() => {});
     },
-    title: "Refresh NPC Compendium"
+    title: showingPrivateNpcs ? "Refresh My NPCs" : "Refresh NPC Compendium"
   }, "Refresh"), h("div", {
     className: "npcLibraryFilterCount"
-  }, `${filteredNpcLibrary.length} NPC${filteredNpcLibrary.length === 1 ? "" : "s"}`)), !canSaveToNpcCompendium ? h("div", {
+  }, `${filteredNpcLibrary.length} NPC${filteredNpcLibrary.length === 1 ? "" : "s"}`)), !showingPrivateNpcs && !canSaveToNpcCompendium ? h("div", {
     className: "npcMuted"
-  }, "Writer access is required to save to the shared NPC compendium.") : null, npcLibraryMessage ? h("div", {
-    className: "npcLibraryMessage"
-  }, npcLibraryMessage) : null, filteredNpcLibrary.length > 0 ? h("div", {
+  }, "Writer access is required to save to the shared NPC compendium.") : null, libraryMessage ? h("div", {
+    className: "npcLibraryMessage", role: "status"
+  }, libraryMessage) : null, filteredNpcLibrary.length > 0 ? h("div", {
     className: "npcLibraryList"
   }, filteredNpcLibrary.map(npcEntry => h("button", {
-    key: `${npcEntry.name}-${npcEntry.npcType}-${npcEntry.difficulty}`,
+    key: showingPrivateNpcs ? npcEntry.id : `${npcEntry.name}-${npcEntry.npcType}-${npcEntry.difficulty}`,
     type: "button",
     className: "npcLibraryItem",
-    onClick: () => loadNpcFromLibrary(npcEntry)
+    disabled: privateNpcBusy,
+    "aria-current": showingPrivateNpcs && privateNpc?.id === npcEntry.id ? "true" : undefined,
+    onClick: () => showingPrivateNpcs ? loadPrivateNpc(npcEntry.id) : loadNpcFromLibrary(npcEntry)
   }, h("span", {
     className: "npcLibraryItemName"
   }, npcEntry.name || "Unnamed NPC"), h("span", {
     className: "npcLibraryItemMeta"
-  }, [npcEntry.npcType ? `Type: ${npcEntry.npcType}` : "", npcEntry.difficulty ? `Difficulty: ${npcEntry.difficulty}` : ""].filter(Boolean).join(" | ") || "No details saved")))) : h("div", {
+  }, [npcEntry.npcType ? `Type: ${npcEntry.npcType}` : "", npcEntry.difficulty ? `Difficulty: ${npcEntry.difficulty}` : ""].filter(Boolean).join(" | ") || "No details saved")))) : !libraryMessage && h("div", {
     className: "npcMuted"
-  }, npcLibrary.length > 0 ? "No NPCs match that search." : "No NPCs have been saved to the compendium yet."))), npcLibraryFilterPanel);
+  }, libraryEntries.length > 0 ? "No NPCs match these search and filter settings." : emptyLibraryMessage)), npcLibraryFilterPanel);
   const sideRail = h("aside", {
     className: "npcSideRail"
   }, SIDE_STAT_NAMES.map(statName => h("label", {
@@ -2126,7 +2459,7 @@ function NpcBuilderApp() {
     value: speed.dashMove,
     readOnly: true,
     "aria-readonly": "true"
-  })), editingSideStatName === "Speed" ? h("div", {
+  })), equipmentEditEnabled && editingSideStatName === "Speed" ? h("div", {
     className: "npcEquipmentForm"
   }, [
     h("label", {
@@ -2182,10 +2515,12 @@ function NpcBuilderApp() {
   ]) : null) : h(React.Fragment, null, h("input", {
     type: "number",
     className: "npcStatInput",
-    value: sideStats[statName],
+    value: statName === "Endurance" && COMPACT_VIEW && Number.isFinite(actionEndurance) ? actionEndurance : sideStats[statName],
     readOnly: true,
     "aria-readonly": "true"
-  }), editingSideStatName === statName ? h("div", {
+  }), COMPACT_VIEW && statName === "Initiative" && h(SheetInitiativeButton, {
+    value: sideStats.Initiative, className: "npcSecondaryButton",
+  }), equipmentEditEnabled && editingSideStatName === statName ? h("div", {
     className: "npcEquipmentForm"
   }, h("label", {
     className: "npcLabel"
@@ -2235,16 +2570,15 @@ function NpcBuilderApp() {
   }, [selectedArmor, selectedShield, sideStatOverrides.Evasion, sideStatOverrides.Toughness, sideStatOverrides.normalMove, sideStatOverrides.dashMove, stats.Finesse]);
 
   useEffect(() => {
-    const grit = Number(stats.Grit) || 0;
-    const difficultyLevel = Math.max(1, Number(difficulty) || 1);
-    const highestOtherStats = STAT_NAMES.filter(statName => statName !== "Grit").map(statName => Number(stats[statName]) || 0).sort((a, b) => b - a).slice(0, 2);
-    const endurance = Math.floor((Math.floor(grit / 2) + highestOtherStats.reduce((total, value) => total + value, 0)) * difficultyLevel);
+    const { health, endurance } = npcResourceMaxima(stats, difficulty);
+    const initiative = (Number(stats.Finesse) || 0) + (Number(stats.Brains) || 0);
     setSideStats(previousStats => ({
       ...previousStats,
-      Health: sideStatOverrides.Health ?? 15 + grit,
-      Endurance: sideStatOverrides.Endurance ?? endurance
+      Health: sideStatOverrides.Health ?? health,
+      Endurance: sideStatOverrides.Endurance ?? endurance,
+      Initiative: sideStatOverrides.Initiative ?? initiative
     }));
-  }, [difficulty, sideStatOverrides.Endurance, sideStatOverrides.Health, stats]);
+  }, [difficulty, sideStatOverrides.Endurance, sideStatOverrides.Health, sideStatOverrides.Initiative, stats]);
 
   const renderIdentityField = (label, value, setter, inputType = "text", inputClassName = "") => h("div", {
     className: "npcPanel"
@@ -2272,19 +2606,30 @@ function NpcBuilderApp() {
     key: optionValue,
     value: optionValue
   }, optionValue)))));
-  const renderReadOnlyEquipmentValue = (value, emptyLabel = "None selected") => h("div", {
+  const renderReadOnlyEquipmentValue = value => h("div", {
+    key: "read-only-equipment",
     className: "npcReadOnlyValue"
-  }, value || emptyLabel);
+  }, value);
+  const hasArmor = selectedArmor?.name && selectedArmor.name !== "No Armor" && selectedArmorName !== "No Armor";
+  const hasShield = selectedShield?.name && selectedShield.name !== "No Shield" && selectedShieldName !== "No Shield";
 
+  if (CAMPAIGN_NPC_PATH && campaignStatus) {
+    return h("main", { className: "npcPage" }, h("p", { role: "status" }, campaignStatus));
+  }
+  const libraryName = name.trim().toLowerCase();
+  const artworkPath = CAMPAIGN_NPC_PATH ? API_URL + CAMPAIGN_NPC_PATH + "/token-artwork"
+    : privateNpc ? PRIVATE_NPCS_PATH + "/" + encodeURIComponent(privateNpc.id) + "/token-artwork"
+    : compendiumNpcKey && compendiumNpcKey === libraryName
+      ? API_URL + "/pirate-system/npc-compendium/token-artwork/" + encodeURIComponent(compendiumNpcKey) : null;
   return h("main", {
     className: "npcPage"
-  }, npcLibraryPanel, h("div", {
+  }, !CAMPAIGN_NPC_PATH && npcLibraryPanel, h("div", {
     className: "npcShell"
   }, [
     h("h1", {
       key: "title",
       className: "npcTitle"
-    }, "NPC Builder"),
+    }, CAMPAIGN_NPC_PATH ? "Campaign NPC" : "NPC Builder"),
     h("section", {
       key: "identity",
       className: "npcIdentityGrid"
@@ -2300,10 +2645,10 @@ function NpcBuilderApp() {
         h("section", {
           key: "stats",
           className: "npcStatGrid"
-        }, STAT_NAMES.map(statName => h("label", {
+        }, STAT_NAMES.map(statName => h("div", {
           key: statName,
           className: "npcStatBox"
-        }, h("span", {
+        }, h("label", { className: "npcStatLabel" }, h("span", {
           className: "npcStatName"
         }, statName), h("input", {
           type: "number",
@@ -2314,7 +2659,27 @@ function NpcBuilderApp() {
             ...previousStats,
             [statName]: event.target.value
           }))
-        })))),
+        })), COMPACT_VIEW && h("button", {
+          className: "npcSecondaryButton npcStatRoll", type: "button", "aria-haspopup": "dialog",
+          "aria-label": `Roll ${statName}`,
+          onClick: () => setRollDialog({ check: "stat", label: statName, modifier: Number(stats[statName]) || 0 }),
+        }, "Roll")))),
+        h("section", {
+          key: "image",
+          className: "npcPanel npcImagePanel",
+          "aria-labelledby": "npc-image-heading",
+        }, h("h2", { id: "npc-image-heading", className: "npcSectionTitle" }, "NPC Image"),
+        h(window.PirateTokenArtwork, {
+          key: artworkPath ?? "artwork",
+          path: artworkPath,
+          canEdit: CAMPAIGN_NPC_PATH ? canEditCampaignNpc && (!COMPACT_VIEW || equipmentEditEnabled)
+            : Boolean(privateNpc || !artworkPath || canSaveToNpcCompendium),
+          imageName: "NPC Image",
+          saveHint: "Save to My NPCs to upload a private image.",
+          emptyMessage: CAMPAIGN_NPC_PATH ? "No image has been uploaded for this NPC."
+            : "Save a copy to My NPCs to upload a private image.",
+        }), !CAMPAIGN_NPC_PATH && !privateNpc && artworkPath && canSaveToNpcCompendium
+          ? h("p", { className: "npcMuted" }, "Changes here apply to the shared compendium image.") : null),
         h("section", {
           key: "equipment",
           className: "npcPanel"
@@ -2335,9 +2700,9 @@ function NpcBuilderApp() {
         }, compendiumMessage) : null, h("div", {
           className: "npcEquipmentGrid"
         }, [
-          h("div", {
+          equipmentEditEnabled || hasArmor ? h("div", {
             key: "armor-card",
-            className: "npcEquipmentCard"
+            className: "npcEquipmentCard npcProtectionCard"
           }, [
             h("div", {
               key: "armor-header",
@@ -2366,17 +2731,14 @@ function NpcBuilderApp() {
             }, "Custom") : null)) : null,
             customArmorFormElement,
             armorEditFormElement,
-            !equipmentEditEnabled ? h("div", {
-              key: "armor-empty-readonly",
-              className: "npcMuted"
-            }, !selectedArmor?.name || selectedArmor?.name === "No Armor" || selectedArmorName === "No Armor" ? "No Armor" : null) : !selectedArmor && selectedArmorName !== CUSTOM_OPTION_VALUE ? h("div", {
+            !equipmentEditEnabled ? renderReadOnlyEquipmentValue(selectedArmor.name) : !selectedArmor && selectedArmorName !== CUSTOM_OPTION_VALUE ? h("div", {
               key: "armor-empty",
               className: "npcMuted"
             }, "No armor loaded.") : null
-          ]),
-          h("div", {
+          ]) : null,
+          equipmentEditEnabled || hasShield ? h("div", {
             key: "shield-card",
-            className: "npcEquipmentCard"
+            className: "npcEquipmentCard npcProtectionCard"
           }, [
             h("div", {
               key: "shield-header",
@@ -2405,15 +2767,12 @@ function NpcBuilderApp() {
             }, "Custom") : null)) : null,
             customShieldFormElement,
             shieldEditFormElement,
-            !equipmentEditEnabled ? h("div", {
-              key: "shield-empty-readonly",
-              className: "npcMuted"
-            }, !selectedShield?.name || selectedShield?.name === "No Shield" || selectedShieldName === "No Shield" ? "No Shield" : null) : !selectedShield && selectedShieldName !== CUSTOM_OPTION_VALUE ? h("div", {
+            !equipmentEditEnabled ? renderReadOnlyEquipmentValue(selectedShield.name) : !selectedShield && selectedShieldName !== CUSTOM_OPTION_VALUE ? h("div", {
               key: "shield-empty",
               className: "npcMuted"
             }, "No shield loaded.") : null
-          ]),
-          h("div", {
+          ]) : null,
+          equipmentEditEnabled || selectedWeapons.length > 0 ? h("div", {
             key: "weapon-card",
             className: "npcEquipmentCard"
           }, h("h3", {
@@ -2439,15 +2798,15 @@ function NpcBuilderApp() {
             value: weapon.name
           }, weapon.name)), equipmentEditEnabled ? h("option", {
             value: CUSTOM_OPTION_VALUE
-          }, "Custom") : null)) : null, !equipmentEditEnabled && selectedWeapons.length === 0 ? h("div", {
-            className: "npcMuted"
-          }, "No Weapon") : null, customWeaponFormElement, selectedWeaponsTable, equipmentEditEnabled ? selectedWeaponEditor : null),
-          h("div", {
+          }, "Custom") : null)) : null, customWeaponFormElement, selectedWeaponsTable, equipmentEditEnabled ? selectedWeaponEditor : null) : null,
+          equipmentEditEnabled || selectedActionAbilities.length > 0 ? h("div", {
             key: "action-card",
             className: "npcEquipmentCard"
           }, h("h3", {
             className: "npcEquipmentTitle"
-          }, "Active Ability"), equipmentEditEnabled ? h("label", {
+          }, "Active Ability"), COMPACT_VIEW && actionTarget?.label && h("p", {
+            className: "npcMuted"
+          }, `Actions spend Endurance from ${actionTarget.label}.`), equipmentEditEnabled ? h("label", {
             className: "npcLabel"
           }, h("select", {
             className: "npcSelect",
@@ -2467,8 +2826,8 @@ function NpcBuilderApp() {
             value: CUSTOM_OPTION_VALUE
           }, "Custom") : null)) : null, customActionAbilityFormElement, equipmentEditEnabled && selectedActionAbilityName === CUSTOM_OPTION_VALUE ? h("div", {
             className: "npcMuted"
-          }, "Create a custom active ability for this NPC.") : selectedActionAbilitiesTable, equipmentEditEnabled ? actionAbilityEditFormElement : null),
-          h("div", {
+          }, "Create a custom active ability for this NPC.") : selectedActionAbilitiesTable, equipmentEditEnabled ? actionAbilityEditFormElement : null) : null,
+          equipmentEditEnabled || selectedPassiveAbilities.length > 0 ? h("div", {
             key: "passive-card",
             className: "npcEquipmentCard"
           }, h("h3", {
@@ -2493,14 +2852,23 @@ function NpcBuilderApp() {
             value: CUSTOM_OPTION_VALUE
           }, "Custom") : null)) : null, customPassiveAbilityFormElement, equipmentEditEnabled && selectedPassiveAbilityName === CUSTOM_OPTION_VALUE ? h("div", {
             className: "npcMuted"
-          }, "Create a custom passive ability for this NPC.") : selectedPassiveAbilitiesTable, equipmentEditEnabled ? passiveAbilityEditFormElement : null)
+          }, "Create a custom passive ability for this NPC.") : selectedPassiveAbilitiesTable, equipmentEditEnabled ? passiveAbilityEditFormElement : null) : null
         ])),
       ]),
       sideRail
     ]),
+    rollDialog && h(SheetRollDialog, {
+      key: "roll-dialog", roll: rollDialog, className: "npcRollDialog",
+      post: postSheetChat, onClose: () => setRollDialog(null),
+    }),
+    attackWeapon && h(SheetAttackDialog, {
+      key: "attack-dialog", weapon: attackWeapon, initialBonus: getWeaponAttackBonusValue(attackWeapon, stats),
+      className: "npcRollDialog npcAttackDialog", post: postSheetChat,
+      onClose: () => setAttackWeapon(null),
+    }),
     h("div", {
       key: "footer",
-      className: "npcFooterDock"
+      className: "builder-action-dock"
     }, h("input", {
       ref: importInputRef,
       type: "file",
@@ -2510,28 +2878,48 @@ function NpcBuilderApp() {
     }), abilityMessage ? h("div", {
       className: "npcMuted",
       role: "status"
-    }, abilityMessage) : null, footerMessage ? h("div", {
-      className: "npcFooterMessage"
-    }, footerMessage) : null, h("div", {
-      className: "npcFooterActions"
+    }, abilityMessage) : null, footerMessage || CAMPAIGN_NPC_PATH ? h("div", {
+      className: "builder-action-message",
+      role: "status"
+    }, campaignConflict ? "This NPC changed while you were editing." :
+      footerMessage || (canEditCampaignNpc ? "Campaign NPC" : "View only")) : null, h("div", {
+      className: "builder-actions"
     }, h("button", {
       type: "button",
-      className: "npcFooterButton",
+      className: "builder-action-button",
       onClick: handleExportNpc
-    }, "Export"), h("button", {
+    }, "Export"), !CAMPAIGN_NPC_PATH && h("button", {
       type: "button",
-      className: "npcFooterButton",
+      className: "builder-action-button",
+      disabled: privateNpcBusy,
       onClick: openImportPicker
-    }, "Import"), h("button", {
+    }, "Import"), (!CAMPAIGN_NPC_PATH || canEditCampaignNpc) && h("button", {
       type: "button",
-      className: `npcFooterButton${equipmentEditEnabled ? " npcFooterButton--active" : ""}`,
+      className: "builder-action-button",
+      "aria-pressed": equipmentEditEnabled,
       onClick: toggleEquipmentEditMode
-    }, "Toggle Edit"), canSaveToNpcCompendium ? h("button", {
+    }, "Toggle Edit"), CAMPAIGN_NPC_PATH && canEditCampaignNpc && h("button", {
       type: "button",
-      className: "npcFooterButton",
+      className: "builder-action-button",
+      disabled: campaignSaving || campaignConflict,
+      onClick: saveCampaignNpc
+    }, "Save NPC"), campaignConflict && h("button", {
+      type: "button",
+      className: "builder-action-button",
+      disabled: campaignSaving,
+      onClick: reloadCampaignNpc
+    }, "Load Latest"), !CAMPAIGN_NPC_PATH && h("button", {
+      type: "button",
+      className: "builder-action-button",
+      disabled: privateNpcBusy,
+      onClick: savePrivateNpc,
+    }, "Save to My NPCs"), !CAMPAIGN_NPC_PATH && canSaveToNpcCompendium && h("button", {
+      type: "button",
+      className: "builder-action-button",
+      disabled: privateNpcBusy,
       onClick: saveNpcToLibrary,
       title: "Save this NPC to the shared NPC compendium."
-    }, "Cloud Save") : null))
+    }, "Save to Compendium")))
   ]));
 }
 

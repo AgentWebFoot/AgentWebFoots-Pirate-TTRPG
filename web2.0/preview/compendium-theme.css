@@ -59,6 +59,10 @@ nav,
   border-color: var(--compendium-border);
 }
 
+[data-repeated-entry-title] { display: none; }
+.compendium-condition-title { display: flex; align-items: center; gap: 0.4em; }
+.compendium-condition-title .condition-icon { flex: none; }
+
 .ability-meta,
 .compendium-image figcaption,
 #search-results small {
@@ -91,6 +95,138 @@ nav,
 }
 
 .spellcheck-mirror mark { text-decoration-color: #f99a86; }
+
+main:has(.equipment-content) {
+  width: calc(100% - 1.5rem);
+}
+
+.equipment-content {
+  --equipment-border: #d9bb7947;
+  font-family: "Trebuchet MS", sans-serif;
+}
+
+.equipment-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 0.9rem;
+}
+
+.equipment-toolbar label,
+.equipment-filters label {
+  color: var(--compendium-muted);
+  font-size: 0.6875rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.equipment-toolbar select,
+.equipment-filters select,
+.equipment-toolbar button {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--compendium-border);
+  border-radius: 0.4rem;
+  font: 0.8125rem "Trebuchet MS", sans-serif;
+}
+
+.equipment-toolbar button { font-weight: 700; }
+.equipment-toolbar select { min-width: 8.5rem; }
+
+.equipment-filters:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.equipment-content section:has(.equipment-table),
+.equipment-table { background: #2d2315; }
+.equipment-table-weapons { min-width: 58.75rem; }
+.equipment-table-armors,
+.equipment-table-shields { min-width: 40rem; }
+.equipment-table-generalItems { min-width: 34rem; }
+
+.equipment-table :is(th, td) {
+  padding: 0.55rem 0.625rem;
+  border-bottom: 1px solid var(--equipment-border);
+  vertical-align: top;
+}
+
+.equipment-table th {
+  background: transparent;
+  color: var(--compendium-muted);
+  font-size: 0.6875rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.equipment-table td { line-height: 1.4; }
+.equipment-table td[title="Doubloons"] { white-space: nowrap; }
+.equipment-table .equipment-row-alt { background: #23170d47; }
+.equipment-table .equipment-favorite-cell { width: 1%; }
+
+.equipment-table .favorite-star {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.equipment-property-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.equipment-property-chip {
+  padding: 0.18rem 0.45rem;
+  border: 1px solid var(--equipment-border);
+  border-radius: 999px;
+  background: #23170d57;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.equipment-property-chip[aria-describedby] { cursor: help; }
+
+.equipment-property-preview {
+  position: fixed;
+  inset: auto;
+  width: min(13.75rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  overflow: auto;
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--equipment-border);
+  border-radius: 0.5rem;
+  background: #21160dfa;
+  color: var(--compendium-cream);
+  box-shadow: 0 0.75rem 2rem #0b070580;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.equipment-property-preview strong {
+  display: block;
+  margin-bottom: 0.2rem;
+  color: var(--compendium-gold);
+  font: bold 0.9375rem/1.25 Georgia, serif;
+}
+
+.equipment-properties .grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+}
+
+.equipment-properties article { background: #2d2315; }
+.equipment-properties .favorite-star { border-radius: 999px; }
 
 :focus-visible {
   outline: 2px solid var(--compendium-gold);

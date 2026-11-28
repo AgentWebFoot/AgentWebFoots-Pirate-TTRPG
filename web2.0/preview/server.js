@@ -12,12 +12,29 @@ const assets = new Map([
   ["/app.js", ["app.js", "text/javascript"]],
   ["/style.css", ["style.css", "text/css"]],
   ["/compendium-theme.css", ["compendium-theme.css", "text/css"]],
+  ["/equipment-compendium.js", ["equipment-compendium.js", "text/javascript"]],
   ["/pirate-frame.js", ["pirate-frame.js", "text/javascript"]],
   ["/character-library.js", ["character-library.js", "text/javascript"]],
+  ["/campaigns.js", ["campaigns.js", "text/javascript"]],
+  ["/campaign-board.js", ["campaign-board.js", "text/javascript"]],
+  ["/campaign-board-grid.js", ["campaign-board-grid.js", "text/javascript"]],
+  ["/campaign-board-layers.js", ["campaign-board-layers.js", "text/javascript"]],
+  ["/campaign-roster.js", ["campaign-roster.js", "text/javascript"]],
+  ["/campaign-board-drawing.js", ["campaign-board-drawing.js", "text/javascript"]],
+  ["/campaign-board-lighting.js", ["campaign-board-lighting.js", "text/javascript"]],
+  ["/campaign-board-measure.js", ["campaign-board-measure.js", "text/javascript"]],
+  ["/campaign-board-indicators.js", ["campaign-board-indicators.js", "text/javascript"]],
+  ["/ship-rules.js", ["ship-rules.js", "text/javascript"]],
+  ["/ships.js", ["ships.js", "text/javascript"]],
 ]);
 const pirateAssets = new Map([
   ...["PirateCharacterSheet.html", "PirateNpcBuilder.html", "PirateHomebrewBuilder.html"].map(name => [name, "text/html"]),
-  ...["PirateCharacterSheet.bundle.js", "PirateNpcBuilder.bundle.js", "character-files.js"].map(name => [name, "text/javascript"]),
+  ...["PirateCharacterSheet.bundle.js", "PirateNpcBuilder.bundle.js", "campaign-sheet-chat.js", "character-files.js", "conditions.js", "token-artwork.js"].map(name => [name, "text/javascript"]),
+  ["condition-icons.svg", "image/svg+xml"],
+  ["token-artwork.css", "text/css"],
+  ["builder-docks.css", "text/css"],
+  ["bug-report.css", "text/css"],
+  ["bug-report.js", "text/javascript"],
   ...["CompassRose.png", "InkStain.png", "SkullAndCrossbones.png", "Wheel.png"].map(name => [name, "image/png"]),
   ["rules.json", "application/json"],
   ["expansion-saves.js", "text/javascript"],
@@ -28,12 +45,35 @@ const vendor = new Map([
 ]);
 const projects = new Set([
   "/projects/Pirate", "/projects/PirateCompendium", "/projects/PirateCharacterSheet",
+  "/projects/PirateCampaigns", "/projects/PirateShipBuilder",
   "/projects/PirateNpcBuilder", "/projects/PirateCustom", "/projects/PirateCustomItem",
 ].map(path => path.toLowerCase()));
-const isPirateApi = path => /^\/pirate-(?:system|character-sheet|homebrew)\//.test(path);
+const isPirateApi = path => /^\/pirate-(?:system|character-sheet|homebrew|campaigns)\//.test(path);
 
 function json(response, status, payload) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(payload));
+}
+
+function streamBoard(response, subscribe) {
+  response.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "X-Accel-Buffering": "no",
+  });
+  const stop = subscribe((snapshot, unavailable) => {
+    if (response.destroyed || response.writableEnded) return;
+    if (response.writableLength > 1_000_000) return response.destroy();
+    response.write(`data: ${snapshot}\n\n`);
+    if (unavailable) response.end();
+  });
+  const heartbeat = setInterval(() => {
+    if (response.writableLength > 1_000_000) response.destroy();
+    else response.write(": heartbeat\n\n");
+  }, 15_000);
+  heartbeat.unref();
+  response.on("close", () => {
+    clearInterval(heartbeat);
+    stop();
+  });
 }
 
 async function readJson(request) {
@@ -135,11 +175,27 @@ export async function createPreviewServer({
           return json(response, 403, { message: "Use the local preview to make changes." });
         }
         const active = accounts.access(identity(request));
-        const body = method === "POST" && path !== "/pirate-system/roles/list" ? await readJson(request) : undefined;
-        const { status, payload, etag } = await pirateApi(path, method === "HEAD" ? "GET" : method, active, body, {
+        const upload = method === "POST" && (
+          /^\/pirate-campaigns\/campaigns\/[^/]+\/(?:board\/(?:images|scenes\/[^/]+\/(?:background|map-images(?:\/sea-master)?|tokens\/[^/]+\/image))|(?:assignments|npcs)\/[^/]+\/token-artwork)$/.test(path) ||
+          /^\/pirate-character-sheet\/saves\/slot[1-9]\d*\/token-artwork$/.test(path) ||
+          /^\/pirate-system\/npc-compendium\/token-artwork\/[^/]+$/.test(path) ||
+          /^\/pirate-system\/npc-saves\/[^/]+\/token-artwork$/.test(path)
+        );
+        const body = method === "POST" && !upload && path !== "/pirate-system/roles/list" ? await readJson(request) : undefined;
+        const { status, payload, etag, image, subscribe } = await pirateApi(path, method === "HEAD" ? "GET" : method, active, body, {
           ifMatch: request.headers["if-match"],
           endSharing: request.headers["x-end-pirate-sharing"] === "true",
+          upload: upload ? request : undefined,
         });
+        if (upload) request.resume();
+        if (subscribe) {
+          if (method === "HEAD") return response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" }).end();
+          return streamBoard(response, subscribe);
+        }
+        if (image) {
+          return response.writeHead(200, { "Content-Type": image.type, "Content-Length": image.bytes.length })
+            .end(method === "HEAD" ? undefined : image.bytes);
+        }
         if (etag) response.setHeader("ETag", etag);
         return json(response, status, payload);
       }

@@ -1,0 +1,26 @@
+.pirate-bug-report {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: 26px;
+  border: 1px solid #66533a;
+  border-radius: 5px;
+  background: #2f2417;
+  color: #f6edd7;
+}
+
+.pirate-bug-report svg { width: 16px; height: 16px; }
+.pirate-bug-report:hover { background: #493820; }
+.pirate-bug-report:focus-visible { outline: 2px solid #d9bb79; outline-offset: 2px; }
+
+.pirate-report-header {
+  display: flex;
+  justify-content: flex-end;
+  padding: 5px 10px;
+  background: #21160d;
+}
+
+.simulator .pirate-bug-report { position: absolute; top: 4px; right: 10px; }
+.on-campaign-board .simulator .pirate-bug-report { top: 11px; border-color: #536461; background: #263234; }
+.on-campaign-board .simulator .pirate-bug-report:hover { background: #344441; }

@@ -2858,7 +2858,7 @@
     {
       "name": "Improvement",
       "description": "Increase a dice roll's result by 1. This condition can stack with itself.",
-      "hasStack": false,
+      "hasStack": true,
       "hasSource": false
     },
     {
