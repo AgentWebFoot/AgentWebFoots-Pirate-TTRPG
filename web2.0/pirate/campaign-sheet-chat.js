@@ -1,4 +1,4 @@
-import { headshotAttackPenalty, headshotDamageMultiplier, maxRollModifier } from "./character-files.js";
+import { breatherActionCost, formatBreatherRoll, headshotAttackPenalty, headshotDamageMultiplier, maxRollModifier } from "./character-files.js";
 
 export function createSheetChatPoster(campaignId, sheet) {
   const board = "/pirate-campaigns/campaigns/" + encodeURIComponent(campaignId) + "/board/";
@@ -36,7 +36,7 @@ export function SheetInitiativeButton({ value, className }) {
   }, "Add to Turn Order"), h("small", { role: "status" }, status));
 }
 
-export function usePerformAction({ post, endurance, minEndurance = 0, target, onPerformed }) {
+export function usePerformAction({ post, endurance, minEndurance = 0, target, breatherStats, onPerformed }) {
   const pending = React.useRef(false);
   const [busy, setBusy] = React.useState(false);
   async function perform(ability, cost) {
@@ -45,8 +45,10 @@ export function usePerformAction({ post, endurance, minEndurance = 0, target, on
     setBusy(true);
     try {
       const targetToken = target && { tokenId: target.tokenId, sceneId: target.sceneId, activeRevision: target.activeRevision };
-      const result = await post("perform-action", { ...ability, cost, endurance, minEndurance, target: targetToken });
+      const breather = breatherActionCost(ability.name) ? breatherStats : undefined;
+      const result = await post("perform-action", { ...ability, cost, endurance, minEndurance, target: targetToken, breather });
       onPerformed(result.endurance);
+      return result;
     } finally {
       pending.current = false;
       setBusy(false);
@@ -107,9 +109,13 @@ export function ShareAbilityButton({ ability, metadata, costs, post, action }) {
         source: metadata,
         costs: costs.map(([label, value]) => ({ label, value: String(value) })),
       };
-      if (perform) await action.perform(entry, cost);
-      else await post("abilities", entry);
-      setStatus(perform ? "Action performed" : "Sent to chat");
+      if (perform) {
+        const { recovery } = await action.perform(entry, cost);
+        setStatus(recovery ? formatBreatherRoll(recovery) : "Action performed");
+      } else {
+        await post("abilities", entry);
+        setStatus("Sent to chat");
+      }
     } catch (problem) {
       setStatus(problem.message);
     } finally {

@@ -1,10 +1,12 @@
 import {
-  bleedingDamage, characterProtection, characterResourceMaxima, characterSlotPattern, characterStats as stats, defenseEnduranceCost,
-  resolveIncomingDamage, typedToughness, withLocalCharacterSaves,
+  bleedingDamage, characterEvasion, characterResourceMaxima, characterSlotPattern, characterStats as stats,
+  damageReduction, defenseEnduranceCost, effectiveToughness, withLocalCharacterSaves,
 } from "./character-files.js";
 
 import { createSheetChatPoster, ShareAbilityButton, ShareConditionButton, SheetAttackDialog, SheetInitiativeButton, SheetRollDialog, usePerformAction } from "./campaign-sheet-chat.js";
 import { conditionEntries, conditionIconHref, conditionStacks, maxConditionStacks } from "./conditions.js";
+
+import { createDamageDialog, formatDamageReduction } from "./damage-dialog.js";
 
 // Pirate Character Sheet runtime.
 // This is the actual app code the browser executes.
@@ -317,7 +319,6 @@ const DEFAULT_SHIELDS = [{
   dashPenalty: 0,
   properties: []
 }];
-const DAMAGE_TYPE_OPTIONS = ["Physical", "Holy", "Unholy", "Bleeding", "Fire", "Poison"];
 
 // MainPage renders the center content area: tabbed rules sections, weapons,
 // abilities, inventory, conditions, background, and expansion utilities.
@@ -340,6 +341,7 @@ function MainPage({
   armorStatsMap,
   shieldStatsMap,
   shieldStats,
+  toughness,
   settings,
   setSettings,
   conditions,
@@ -396,7 +398,10 @@ function MainPage({
   const [attackDialog, setAttackDialog] = React.useState(null);
   const [rollDialog, setRollDialog] = React.useState(null);
   const editable = React.useContext(CampaignEditing);
-  const action = usePerformAction({ post: postSheetChat, endurance: Number(endurance), minEndurance: Number(minEndurance), onPerformed: setEndurance });
+  const action = usePerformAction({
+    post: postSheetChat, endurance: Number(endurance), minEndurance: Number(minEndurance), onPerformed: setEndurance,
+    breatherStats: { grit: Number(finalStats.Grit), level: currentLevel, maxEndurance: Number(maxEndurance) },
+  });
   const initiative = settings.initiativeOverride ?? finalStats.Brains + finalStats.Finesse;
   function rollButton(check, label, value) {
     return COMPACT_VIEW && React.createElement("button", {
@@ -582,6 +587,13 @@ function MainPage({
   }
   function renderCombatRecords() {
     const h = sheetElement;
+    function equipmentOptions(catalog, selected) {
+      const options = Object.keys(catalog).map(name => h("option", { key: name, value: name }, name));
+      if (!Object.hasOwn(catalog, selected)) {
+        options.unshift(h("option", { key: selected, value: selected }, `${selected} (stats unavailable)`));
+      }
+      return options;
+    }
     function conditionInput(condition, field) {
       const value = condition[field] ?? (field === "stacks" ? 1 : "");
       const read = input => field === "stacks" ? Math.min(maxConditionStacks, conditionStacks(input.value)) : input.value;
@@ -636,7 +648,10 @@ function MainPage({
             h("h4", null, "Initiative"),
             h("p", { className: "record-value" }, initiative),
             h("p", { className: "record-caption" }, settings.initiativeOverride == null ? "Brains + Finesse" : "Settings override"),
-            COMPACT_VIEW && h(SheetInitiativeButton, { value: initiative, className: "characterCheckRoll" }),
+            COMPACT_VIEW && h(SheetInitiativeButton, { value: initiative, className: "characterCheckRoll" })),
+          h("section", { className: "record-card" },
+            h("h4", null, "Toughness"),
+            h("p", { className: "record-value" }, toughness),
             h("label", { className: "record-field record-number" }, "Armor Breaker", h("input", {
               type: "number", min: "0", value: settings.armorBreaker ?? 0,
               onChange: event => setSettings(prev => ({
@@ -647,7 +662,7 @@ function MainPage({
             h("h4", null, "Armor"),
             h("label", { className: "record-field" }, "Equipped armor", h("select", {
               value: armor, onChange: event => setArmor(event.target.value)
-            }, Object.keys(armorStatsMap).map(name => h("option", { key: name, value: name }, name)))),
+            }, equipmentOptions(armorStatsMap, armor))),
             h(RecordFacts, { facts: [
               ["Base Evasion", `${armorStats.baseEvasion} + ½ Finesse`],
               ["Toughness Bonus", `+${armorStats.toughness}`],
@@ -658,12 +673,12 @@ function MainPage({
             h("h4", null, "Shield"),
             h("label", { className: "record-field" }, "Equipped shield", h("select", {
               value: shield, onChange: event => setShield(event.target.value)
-            }, Object.keys(shieldStatsMap).map(name => h("option", { key: name, value: name }, name)))),
+            }, equipmentOptions(shieldStatsMap, shield))),
             h("label", { className: "record-checkbox" }, h("input", {
               type: "checkbox", checked: useShield, onChange: event => setUseShield(event.target.checked)
             }), "Use Shield"),
             h(RecordFacts, { facts: [
-              ["Physical Toughness", shieldStats.toughness > 0 ? `+${shieldStats.toughness}` : 0],
+              ["Toughness Bonus", shieldStats.toughness > 0 ? `+${shieldStats.toughness}` : 0],
               ["Brace Endurance Cost", shieldStats.braceCost],
               ["Dash Penalty", useShield ? shieldStats.dashPenalty ?? 0 : 0]
             ] }),
@@ -1111,10 +1126,8 @@ function TopBar({
   luck,
   maxLuck,
   setLuck,
-  settings,
-  armorStats,
-  shieldStats,
-  useShield,
+  protection,
+  darkMode,
   equippedWeapons,
   activeConditions
 }) {
@@ -1122,158 +1135,41 @@ function TopBar({
     width: "40px",
     textAlign: "center"
   };
-  const availableParryWeapons = equippedWeapons.filter(Boolean);
-  const [isDamageDialogOpen, setIsDamageDialogOpen] = React.useState(false);
-  const [incomingDamage, setIncomingDamage] = React.useState(0);
-  const [damageResponse, setDamageResponse] = React.useState("dodge");
-  const [selectedDamageType, setSelectedDamageType] = React.useState("Physical");
-  const [damageHeadshot, setDamageHeadshot] = React.useState(false);
-  const [damageArmorPiercing, setDamageArmorPiercing] = React.useState(false);
-  const [selectedParryWeaponName, setSelectedParryWeaponName] = React.useState("");
-  const [damageSending, setDamageSending] = React.useState(false);
-  const [damageError, setDamageError] = React.useState("");
-  const damagePending = React.useRef(false);
-  function openDamageDialog() {
-    setIsDamageDialogOpen(true);
-    setIncomingDamage(0);
-    setDamageResponse("dodge");
-    setSelectedDamageType("Physical");
-    setDamageHeadshot(false);
-    setDamageArmorPiercing(false);
-    setSelectedParryWeaponName(availableParryWeapons[0]?.name ?? "");
-    setDamageError("");
-  }
-  function closeDamageDialog() {
-    if (!damagePending.current) setIsDamageDialogOpen(false);
-  }
-  const selectedParryWeapon = availableParryWeapons.find(weapon => weapon.name === selectedParryWeaponName) || availableParryWeapons[0] || null;
-  const armorToughness = typedToughness(armorStats, selectedDamageType);
-  const shieldToughness = useShield ? typedToughness(shieldStats, selectedDamageType) : 0;
-  const enduranceCost = defenseEnduranceCost(damageResponse, useShield ? shieldStats : null, selectedParryWeapon);
-  const bleedBonusDamage = bleedingDamage(activeConditions);
-  const {
-    mitigatedToughness, baseDamage: baseHealthDamage, totalDamage, availableEndurance: availableEnduranceBuffer,
-    nextHealth, nextEndurance, healthLost, enduranceLost,
-  } = resolveIncomingDamage({
-    incoming: incomingDamage, toughness: armorToughness + (damageResponse === "brace" ? shieldToughness : 0),
-    armorBreaker: Math.max(0, Number(settings?.armorBreaker) || 0),
-    armorPiercing: damageArmorPiercing, headshot: damageHeadshot, bleed: bleedBonusDamage, enduranceCost,
-    health, endurance, minHealth, minEndurance, maxHealth, maxEndurance,
+  const damageDialog = React.useRef(null);
+  const campaignCanEdit = React.useContext(CampaignEditing);
+  const editable = !CAMPAIGN_VIEW || campaignCanEdit;
+  const damageTarget = React.useRef(null);
+  React.useEffect(() => {
+    damageDialog.current = createDamageDialog(document.body);
+    return () => damageDialog.current.destroy();
+  }, []);
+  React.useEffect(() => {
+    damageTarget.current = editable ? {
+      darkMode,
+      resources: { health, endurance, minHealth, minEndurance, maxHealth, maxEndurance },
+      bleed: bleedingDamage(activeConditions),
+      braceCost: defenseEnduranceCost("brace", protection.shield),
+      shieldAvailable: Boolean(protection.shield),
+      shieldByDefault: protection.useShield,
+      weapons: equippedWeapons.filter(Boolean).map(weapon => ({
+        name: weapon.name, cost: defenseEnduranceCost("parry", null, weapon),
+      })),
+      toughnessFor: (type, useShield) => effectiveToughness({ ...protection, useShield }, type),
+    } : null;
+    damageDialog.current.refresh();
   });
-  const warnDefenseEndurance = enduranceCost > availableEnduranceBuffer;
-  async function confirmDamage() {
-    if (damagePending.current) return;
-    if (postSheetChat && (incomingDamage > 0 || healthLost > 0 || enduranceLost > 0)) {
-      damagePending.current = true;
-      setDamageSending(true);
-      setDamageError("");
-      try {
-        await postSheetChat("damage-taken", {
-          incomingDamage, damageType: selectedDamageType, defense: damageResponse,
-          headshot: damageHeadshot, armorPiercing: damageArmorPiercing, enduranceLost, healthLost,
-        });
-      } catch (problem) {
-        setDamageError(problem.message);
-        return;
-      } finally {
-        damagePending.current = false;
-        setDamageSending(false);
-      }
-    }
-    setHealth(nextHealth);
-    setEndurance(nextEndurance);
-    closeDamageDialog();
+  function openDamageDialog() {
+    damageDialog.current.open({
+      getTarget: () => damageTarget.current,
+      async onConfirm(choices, { nextHealth, nextEndurance, healthLost, enduranceLost }) {
+        if (postSheetChat && (choices.incomingDamage > 0 || healthLost > 0 || enduranceLost > 0)) {
+          await postSheetChat("damage-taken", { ...choices, enduranceLost, healthLost });
+        }
+        setHealth(nextHealth);
+        setEndurance(nextEndurance);
+      },
+    });
   }
-  const damageDialogElement = isDamageDialogOpen && React.createElement("div", {
-    className: "damageModalOverlay",
-    onClick: closeDamageDialog
-  }, React.createElement("div", {
-    className: "damageModal",
-    onClick: e => e.stopPropagation()
-  }, React.createElement("fieldset", { className: "damageModalFields", disabled: damageSending }, React.createElement("div", {
-    className: "damageModalHeader"
-  }, React.createElement("div", null, React.createElement("div", {
-    className: "folioKicker"
-  }, "Combat Defense"), React.createElement("h3", {
-    className: "sectionTitle",
-    style: {
-      fontSize: "26px"
-    }
-  }, "Take Damage"))), React.createElement("div", {
-    className: "damageModalField"
-  }, React.createElement("label", null, "Incoming Damage"), sheetElement("input", {
-    type: "number",
-    min: "0",
-    value: incomingDamage,
-    onChange: e => setIncomingDamage(Math.max(0, Number(e.target.value) || 0))
-  })), React.createElement("div", {
-    className: "damageModalField"
-  }, React.createElement("label", null, "Damage Type"), sheetElement("select", {
-    value: selectedDamageType,
-    onChange: e => setSelectedDamageType(e.target.value)
-  }, DAMAGE_TYPE_OPTIONS.map(type => React.createElement("option", {
-    key: type,
-    value: type
-  }, type)))), React.createElement("div", {
-    className: "damageModalBreakdown"
-  }, armorToughness > 0 && React.createElement("span", null, "Armor Toughness: ", armorToughness), damageResponse === "brace" && shieldToughness > 0 && React.createElement("span", null, "Shield Toughness: ", shieldToughness), mitigatedToughness > 0 && React.createElement("span", null, "Applied Toughness: ", mitigatedToughness)), React.createElement("div", {
-    style: {
-      fontSize: "12px",
-      opacity: 0.8
-    }
-  }, bleedBonusDamage > 0 ? `Bleed adds +${bleedBonusDamage} bleeding damage from active stacks.` : "No bleed bonus damage."), React.createElement("div", {
-    className: "damageModalOptionGroup"
-  }, sheetElement("button", {
-    type: "button",
-    className: damageResponse === "dodge" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
-    onClick: () => setDamageResponse("dodge")
-  }, "Dodge"), sheetElement("button", {
-    type: "button",
-    className: damageResponse === "brace" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
-    onClick: () => setDamageResponse("brace")
-  }, "Brace"), sheetElement("button", {
-    type: "button",
-    className: damageResponse === "parry" ? "damageModalModeButton damageModalModeButton--active" : "damageModalModeButton",
-    onClick: () => setDamageResponse("parry")
-  }, "Parry")), damageResponse === "parry" && React.createElement("div", {
-    className: "damageModalField"
-  }, React.createElement("label", null, "Parry Weapon"), sheetElement("select", {
-    value: selectedParryWeapon?.name ?? "",
-    onChange: e => setSelectedParryWeaponName(e.target.value)
-  }, availableParryWeapons.length === 0 ? React.createElement("option", {
-    value: ""
-  }, "No Equipped Weapons") : availableParryWeapons.map(weapon => React.createElement("option", {
-    key: weapon.name,
-    value: weapon.name
-  }, weapon.name)))), React.createElement("label", {
-    className: "damageModalToggle"
-  }, sheetElement("input", {
-    type: "checkbox",
-    checked: damageHeadshot,
-    onChange: e => setDamageHeadshot(e.target.checked)
-  }), "Headshot"), React.createElement("label", {
-    className: "damageModalToggle"
-  }, sheetElement("input", {
-    type: "checkbox",
-    checked: damageArmorPiercing,
-    onChange: e => setDamageArmorPiercing(e.target.checked)
-  }), "Armor Piercing"), React.createElement("div", {
-    className: "damageModalBreakdown"
-  }, enduranceLost > 0 && React.createElement("span", null, "Endurance lost: ", enduranceLost), healthLost > 0 && React.createElement("span", null, "Health lost: ", healthLost), bleedBonusDamage !== 0 && React.createElement("span", null, "Bleed damage: ", bleedBonusDamage), damageHeadshot && baseHealthDamage !== 0 && React.createElement("span", null, "Headshot damage: ", baseHealthDamage)),
-  warnDefenseEndurance && React.createElement("p", { className: "combatEnduranceWarning", role: "status" },
-    `Not enough Endurance to ${damageResponse}. This defense costs ${enduranceCost} and you can spend ${availableEnduranceBuffer}. The remaining cost will come out of Health.`),
-  damageError && React.createElement("p", { role: "alert", className: "combatEnduranceWarning" }, damageError), React.createElement("div", {
-    className: "damageModalFooter"
-  }, React.createElement("div", {
-    className: "damageModalTotal"
-  }, "Total Damage: ", totalDamage), sheetElement("button", {
-    type: "button",
-    viewControl: true,
-    onClick: closeDamageDialog
-  }, "Cancel"), sheetElement("button", {
-    type: "button",
-    onClick: confirmDamage
-  }, damageSending ? "Posting…" : warnDefenseEndurance ? "Confirm Anyway" : "Confirm")))));
   return React.createElement("div", {
     className: "topbar"
   }, React.createElement("div", {
@@ -1307,10 +1203,11 @@ function TopBar({
     readOnly: true
   })), React.createElement("div", {
     className: "resourceCard compactResourceCard resourceCard--action"
-  }, React.createElement("label", null, "Toughness"), sheetElement("input", {
-    type: "number",
-    style: smallBox,
-    value: toughness,
+  }, React.createElement("label", { htmlFor: "character-damage-reduction" }, "Damage Reduction"), sheetElement("input", {
+    id: "character-damage-reduction",
+    className: "damageReductionValue",
+    type: "text",
+    value: formatDamageReduction(damageReduction(toughness)),
     readOnly: true
   })), React.createElement("div", {
     className: "resourceCard compactResourceCard resourceCard--action"
@@ -1318,6 +1215,7 @@ function TopBar({
     className: "resourceCardValue"
   }, sheetElement("input", {
     type: "number",
+    step: "any",
     value: health,
     style: smallBox,
     onChange: e => {
@@ -1332,6 +1230,7 @@ function TopBar({
     className: "resourceCardValue"
   }, sheetElement("input", {
     type: "number",
+    step: "any",
     value: endurance,
     style: smallBox,
     onChange: e => {
@@ -1399,7 +1298,7 @@ function TopBar({
   }, (_, i) => React.createElement("option", {
     key: i + 1,
     value: i + 1
-  }, i + 1))))), damageDialogElement);
+  }, i + 1))))));
 }
 // Base class data and expansion merge helpers feed the class selection sidebar.
 const BASE_CLASS_GROUPS = [{
@@ -2101,25 +2000,23 @@ function App() {
   const [armor, setArmor] = React.useState("No Armor");
   const [useShield, setUseShield] = React.useState(true);
   const [shield, setShield] = React.useState("No Shield");
-  const armorStats = armorStatsMap[armor] || armorStatsMap["No Armor"];
-  const shieldStats = shieldStatsMap[shield] || shieldStatsMap["No Shield"];
-  React.useEffect(() => {
-    if (!armorStatsMap[armor] && armor !== "No Armor") {
-      setArmor("No Armor");
-    }
-  }, [armor, armorStatsMap]);
-  React.useEffect(() => {
-    if (!shieldStatsMap[shield] && shield !== "No Shield") {
-      setShield("No Shield");
-    }
-  }, [shield, shieldStatsMap]);
+  // A saved selection can arrive before its catalog entry. Use fallback stats while keeping the selection.
+  const equippedArmor = Object.hasOwn(armorStatsMap, armor) ? armorStatsMap[armor] : undefined;
+  const equippedShield = Object.hasOwn(shieldStatsMap, shield) ? shieldStatsMap[shield] : undefined;
+  const armorStats = equippedArmor ?? armorStatsMap["No Armor"] ?? DEFAULT_ARMORS[0];
+  const shieldStats = equippedShield ?? shieldStatsMap["No Shield"] ?? DEFAULT_SHIELDS[0];
   const armorDashPenalty = armorStats?.dashPenalty ?? 0;
   const shieldDashPenalty = useShield ? shieldStats?.dashPenalty ?? 0 : 0;
   const calculatedDashSpeed = Math.max(0, 3 + finalStats.Finesse + armorDashPenalty + shieldDashPenalty);
   const dashSpeed = settings.dashOverride ?? calculatedDashSpeed;
-  const { evasion, toughness } = characterProtection({
-    settings, finesse: finalStats.Finesse, armor: armorStats, shield: shieldStats, useShield,
-  });
+  const protection = {
+    armor: armor === "No Armor" ? undefined : equippedArmor,
+    shield: shield === "No Shield" ? undefined : equippedShield,
+    useShield, brute: Boolean(classCounts.Brute),
+    toughnessOverride: settings.toughnessOverride, armorBreaker: settings.armorBreaker,
+  };
+  const toughness = effectiveToughness(protection);
+  const evasion = characterEvasion(settings, finalStats.Finesse, armorStats);
   React.useEffect(() => {
     const trackedCombatItems = [...equippedWeapons.filter(weapon => weapon.name !== UNARMED_WEAPON_NAME).map(weapon => ({
       name: weapon.name,
@@ -2336,7 +2233,9 @@ function App() {
   const [saveTarget, setSaveTarget] = React.useState({ slot: INITIAL_SAVE_SLOT, cloud: CLOUD_SAVE_ENABLED });
   const [cloudConflict, setCloudConflict] = React.useState(false);
   const cloudSavePath = CAMPAIGN_SAVE_PATH ?? (saveTarget.cloud ? `/pirate-character-sheet/saves/${saveTarget.slot}` : null);
-  const cloudSync = React.useRef({ etag: null, shared: false, baseline: null, capture: false, pending: false, canEdit: false });
+  const cloudSync = React.useRef({
+    etag: null, shared: false, baseline: null, capture: false, pending: false, canEdit: false, lastAutosave: null,
+  });
   const draft = React.useRef(null);
   draft.current = cloudSavePath ? JSON.stringify(buildSaveData()) : null;
 
@@ -2423,13 +2322,18 @@ function App() {
     });
   }
 
-  async function saveToSlot() {
+  async function saveToSlot({ automatic = false } = {}) {
     if ((CAMPAIGN_VIEW && !campaignCanEdit) || cloudSync.current.pending) return false;
     const { slot } = saveTarget;
-    const data = { ...buildSaveData(), timestamp: Date.now() };
     if (cloudSavePath) {
       const sync = cloudSync.current;
       const beforeSave = draft.current;
+      if (CAMPAIGN_VIEW && !sync.capture && beforeSave === sync.baseline) {
+        if (!automatic) setSaveMessage("Campaign character saved.");
+        return true;
+      }
+      if (automatic) sync.lastAutosave = beforeSave;
+      const data = { ...JSON.parse(beforeSave), timestamp: Date.now() };
       sync.pending = true;
       setIsCloudBusy(true);
       try {
@@ -2455,7 +2359,8 @@ function App() {
         sync.shared = Boolean(payload.shared);
         sync.baseline = beforeSave;
         sync.serverCharacter = data;
-        setSaveMessage(CAMPAIGN_VIEW ? "Campaign character saved." : `Cloud saved to ${slot}`);
+        sync.lastAutosave = null;
+        if (!automatic) setSaveMessage(CAMPAIGN_VIEW ? "Campaign character saved." : `Cloud saved to ${slot}`);
         return true;
       } catch (error) {
         console.error("Cloud save failed", error);
@@ -2467,6 +2372,7 @@ function App() {
       }
     }
     try {
+      const data = { ...buildSaveData(), timestamp: Date.now() };
       await withLocalCharacterSaves(() => {
         const key = `characterSheet_${slot}`;
         let keepLocal;
@@ -2488,6 +2394,7 @@ function App() {
   function applyCloudSnapshot(payload) {
     Object.assign(cloudSync.current, {
       etag: payload.etag, shared: Boolean(payload.shared), baseline: null, capture: true, serverCharacter: payload.character,
+      lastAutosave: null,
     });
     applySaveData(payload.character);
     setCloudConflict(false);
@@ -2639,6 +2546,19 @@ function App() {
     return () => cancelAnimationFrame(frame);
   });
   React.useEffect(() => {
+    if (!CAMPAIGN_VIEW || !campaignCanEdit || isCloudBusy || cloudConflict) return;
+    const sync = cloudSync.current;
+    const snapshot = draft.current;
+    if (!sync.etag || sync.capture || sync.pending || sync.baseline === null ||
+      snapshot === sync.baseline || snapshot === sync.lastAutosave) return;
+    const timer = setTimeout(() => {
+      if (sync.canEdit && !sync.capture && !sync.pending && draft.current === snapshot) {
+        void saveToSlot({ automatic: true });
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  });
+  React.useEffect(() => {
     if (!cloudSavePath) return;
     const controller = new AbortController();
     const sync = cloudSync.current;
@@ -2768,10 +2688,8 @@ function App() {
     luck: luck,
     maxLuck: maxLuck,
     setLuck: setLuck,
-    settings: settings,
-    armorStats: armorStats,
-    shieldStats: shieldStats,
-    useShield: useShield,
+    protection,
+    darkMode: settings.darkMode,
     equippedWeapons: equippedWeapons,
     activeConditions: activeConditions
   }), !COMPACT_VIEW && React.createElement(LeftPanel, {
@@ -2812,6 +2730,7 @@ function App() {
     armorStatsMap: armorStatsMap,
     shieldStatsMap: shieldStatsMap,
     shieldStats: shieldStats,
+    toughness,
     settings: settings,
     setSettings: setSettings,
     conditions: conditions,
@@ -2871,7 +2790,7 @@ function App() {
     removeExpansion: removeExpansion,
     exportExpansions: exportExpansions
   }), React.createElement("div", {
-    className: "saveBar"
+    className: CAMPAIGN_VIEW ? "saveBar campaignSaveBar" : "saveBar"
   }, React.createElement("span", null, CAMPAIGN_VIEW
     ? (campaignCanEdit ? "Campaign sheet" : "Campaign sheet · View only")
     : saveTarget.cloud ? "Cloud Saves" : "Local Saves"),

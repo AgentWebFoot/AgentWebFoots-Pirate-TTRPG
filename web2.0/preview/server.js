@@ -7,6 +7,7 @@ import { createPirateApi } from "./pirate-api.js";
 import { getSeedVersion, loadSeed } from "./seed.js";
 
 const packageSource = new URL("./", import.meta.resolve("compendium"));
+const compendiumOverrides = new Set(["browser/index.js", "browser/markup.js"]);
 const assets = new Map([
   ["/", ["index.html", "text/html"]],
   ["/app.js", ["app.js", "text/javascript"]],
@@ -29,10 +30,11 @@ const assets = new Map([
 ]);
 const pirateAssets = new Map([
   ...["PirateCharacterSheet.html", "PirateNpcBuilder.html", "PirateHomebrewBuilder.html"].map(name => [name, "text/html"]),
-  ...["PirateCharacterSheet.bundle.js", "PirateNpcBuilder.bundle.js", "campaign-sheet-chat.js", "character-files.js", "conditions.js", "token-artwork.js"].map(name => [name, "text/javascript"]),
+  ...["PirateCharacterSheet.bundle.js", "PirateNpcBuilder.bundle.js", "campaign-sheet-chat.js", "character-files.js", "conditions.js", "damage-dialog.js", "token-artwork.js"].map(name => [name, "text/javascript"]),
   ["condition-icons.svg", "image/svg+xml"],
   ["token-artwork.css", "text/css"],
   ["builder-docks.css", "text/css"],
+  ["damage-dialog.css", "text/css"],
   ["bug-report.css", "text/css"],
   ["bug-report.js", "text/javascript"],
   ...["CompassRose.png", "InkStain.png", "SkullAndCrossbones.png", "Wheel.png"].map(name => [name, "image/png"]),
@@ -126,6 +128,7 @@ export async function createPreviewServer({
     }],
     ["/writer/navigation", store.saveCompendiumNavigation],
     ["/writer/typography", store.saveCompendiumTypography],
+    ["/writer/ability/add", store.addCompendiumAbility],
     ["/writer/ability/delete", ({ reference } = {}) => store.deleteCompendiumAbility(entryReference(reference))],
     ["/writer/spellcheck", async ({ text } = {}) => {
       spellcheck ??= import("./spellcheck.js").then(module => module.createPreviewSpellcheck(store));
@@ -221,9 +224,12 @@ export async function createPreviewServer({
       const vendorFile = vendor.get(path);
       const asset = projects.has(path.toLowerCase()) ? assets.get("/") : assets.get(path);
       const modulePath = /^\/compendium\/((?:browser\/)?[a-z-]+\.(?:js|css))$/.exec(path)?.[1];
+      const compendiumAsset = modulePath && (compendiumOverrides.has(modulePath)
+        ? new URL("../compendium/" + modulePath, import.meta.url)
+        : new URL(modulePath, packageSource));
       const file = asset ? new URL(asset[0], import.meta.url)
         : pirateType ? new URL(`../pirate/${pirateName}`, import.meta.url)
-        : vendorFile ?? (modulePath ? new URL(modulePath, packageSource) : null);
+        : vendorFile ?? compendiumAsset;
       if (!file) return response.writeHead(404).end("Not found");
       const content = await readFile(file);
       const type = asset?.[1] ?? pirateType ?? (modulePath?.endsWith(".css") ? "text/css" : "text/javascript");

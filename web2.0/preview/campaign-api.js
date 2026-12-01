@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { bleedingDamage, characterProtection, characterResourceMaxima, characterSummary, npcResourceMaxima } from "../pirate/character-files.js";
+import { bleedingDamage, characterEvasion, characterResourceMaxima, characterSummary, effectiveToughness, npcResourceMaxima } from "../pirate/character-files.js";
 import { npcSummary, validateNpcSnapshot } from "./pirate-npc.js";
 import { createCampaignBoardApi } from "./campaign-board-api.js";
 import { compareRosterSheets, folderAncestors, visibleCampaignFolders } from "./campaign-roster.js";
@@ -44,22 +44,29 @@ function characterTokenStats(character, rules) {
   const resourceStats = Object.fromEntries(Object.entries(indicatorCoreStatLabels).map(([key, name]) => [name, stats[key]]));
   const armor = loadout("armors", character.armor, "No Armor");
   const shield = loadout("shields", character.shield, "No Shield");
+  const protection = {
+    armor, shield: shield?.name === "No Shield" ? undefined : shield, useShield: character.useShield !== false,
+    toughnessOverride: settings.toughnessOverride, armorBreaker: settings.armorBreaker,
+    brute: (Array.isArray(character.level1) && character.level1.includes("Brute")) ||
+      (Array.isArray(character.levels) && character.levels.slice(0, level).includes("Brute")),
+  };
   const weapons = Array.isArray(character.equippedWeapons) ? character.equippedWeapons.filter(weapon => weapon?.name) : [];
   const unarmed = loadout("weapons", "Unarmed Strike", "Unarmed Strike");
   return {
     ...stats,
+    level,
     maxima: characterResourceMaxima(resourceStats, level, settings),
     health: character.health ?? 0,
     endurance: character.endurance ?? 0,
     minima: { health: Number(settings.healthMin) || 0, endurance: Number(settings.enduranceMin) || 0 },
     defense: {
-      armor, shield: character.useShield === false ? undefined : shield,
+      ...protection,
+      darkMode: Boolean(settings.darkMode),
       weapons: unarmed && !weapons.some(weapon => weapon.name === unarmed.name) ? [unarmed, ...weapons] : weapons,
-      armorBreaker: Math.max(0, Number(settings.armorBreaker) || 0), bleed: bleedingDamage(character.activeConditions),
+      bleed: bleedingDamage(character.activeConditions),
     },
-    ...characterProtection({
-      settings, finesse: stats.finesse, armor, shield, useShield: character.useShield ?? true,
-    }),
+    evasion: characterEvasion(settings, stats.finesse, armor),
+    toughness: effectiveToughness(protection),
   };
 }
 function sheetAccess(campaign, assignment, user) {
@@ -221,9 +228,9 @@ export function createCampaignApi({
         const weaponNames = Array.isArray(npc.selectedWeaponNames) ? npc.selectedWeaponNames : [];
         const weapons = weaponNames.map(name =>
           npcEquipment(npc, name, characterRules, library, "weapons", "npcWeapons", "customWeapons", "weaponOverrides")).filter(Boolean);
-        const armorToughness = npc.sideStatOverrides?.Toughness ?? (armor ? undefined :
-          Math.max(0, (Number(stats.toughness) || 0) - (Number(shield?.toughness) || 0)));
-        return { ...stats, health, endurance, maxima: { health, endurance }, defense: { armor, shield, weapons, armorToughness } };
+        const toughnessOverride = npc.sideStatOverrides?.Toughness ?? (armor || shield ? undefined : stats.toughness);
+        const defense = { armor, shield: shield?.name === "No Shield" ? undefined : shield, weapons, toughnessOverride };
+        return { ...stats, health, endurance, toughness: effectiveToughness(defense), maxima: { health, endurance }, defense };
       }
       const entry = sourceCharacter(data, sheet);
       const character = (linkedShare(data, entry) ?? entry)?.character;

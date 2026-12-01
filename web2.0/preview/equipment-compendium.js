@@ -346,6 +346,14 @@ export function mountPirateCompendium(container, configuration, options) {
       return updated;
     };
   }
+  if (writer.addAbility) {
+    const addAbility = writer.addAbility;
+    writer.addAbility = async ability => {
+      const result = await addAbility(ability);
+      model = createCompendium(result.configuration);
+      return result;
+    };
+  }
 
   const compendium = mountCompendium(container, configuration, { ...options, writer });
   const root = container.firstElementChild.shadowRoot;

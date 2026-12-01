@@ -75,6 +75,7 @@ export async function createPirateV2Handler({ statePath, getPirateAccess, allowe
     }],
     ["navigation", store.saveCompendiumNavigation],
     ["typography", store.saveCompendiumTypography],
+    ["ability/add", store.addCompendiumAbility],
     ["ability/delete", ({ reference } = {}) => store.deleteCompendiumAbility(entryReference(reference))],
     ["spellcheck", async ({ text } = {}) => {
       spellcheck ??= import("./spellcheck.js").then(module => module.createCompendiumSpellcheck(store));
@@ -94,6 +95,7 @@ export async function createPirateV2Handler({ statePath, getPirateAccess, allowe
     const access = user && await getPirateAccess(user);
     const active = access ? {
       key: String(user.id), username: user.username, pirateRole: access.role,
+      canManageRoles: access.canManageRoles,
       canUseCloudSharing: access.canUseCloudSharing, canWrite: ["writer", "owner"].includes(access.role),
     } : guest;
 

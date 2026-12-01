@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pirate TTRPG Preview</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/games/PirateSystem/damage-dialog.css">
   <link rel="stylesheet" href="/games/PirateSystem/builder-docks.css">
   <link rel="stylesheet" href="/games/PirateSystem/bug-report.css">
   <script type="module" src="/app.js"></script>
@@ -53,7 +54,7 @@
   </header>
   <div class="preview-content">
     <a class="pirate-back" href="/projects/Pirate" aria-label="Back to Pirate TTRPG" hidden>&lt; Back</a>
-    <main id="compendium-preview">Loading compendium…</main>
+    <main id="compendium-preview"></main>
   </div>
   <template id="pirate-home">
     <section class="pirate-home">
@@ -754,7 +755,7 @@
         </div>
       </dialog>
       <dialog class="board-turn-edit-dialog" data-turn-edit aria-labelledby="board-turn-edit-title">
-        <form class="board-tools board-control-stack">
+        <form class="board-control-stack">
           <h2 id="board-turn-edit-title">Edit Turn</h2>
           <p data-turn-edit-name></p>
           <label>Position <input type="number" name="position" min="1" step="1" autofocus></label>
@@ -763,32 +764,7 @@
           <p class="character-error" data-turn-edit-error role="alert"></p>
           <div class="board-turn-edit-actions">
             <button type="button" class="board-button" data-turn-edit-cancel>Cancel</button>
-            <button type="submit" class="board-button">Save</button>
-          </div>
-        </form>
-      </dialog>
-      <dialog class="board-damage-dialog" data-damage-dialog aria-labelledby="board-damage-dialog-title">
-        <form class="board-control-stack">
-          <h2 id="board-damage-dialog-title">Take Damage</h2>
-          <p data-damage-target></p>
-          <p data-damage-incoming></p>
-          <fieldset class="board-control-stack board-damage-options" data-damage-options>
-            <legend>Defense</legend>
-            <div class="board-damage-modes">
-              <label class="board-check-label"><input name="defense" type="radio" value="dodge" checked> Dodge</label>
-              <label class="board-check-label"><input name="defense" type="radio" value="brace"> Brace</label>
-              <label class="board-check-label"><input name="defense" type="radio" value="parry"> Parry</label>
-            </div>
-            <label data-parry-weapon-field hidden>Parry weapon <select name="parryWeapon" disabled></select></label>
-            <label class="board-check-label"><input name="armorPiercing" type="checkbox"> Armor Piercing</label>
-          </fieldset>
-          <p class="board-hint" data-damage-defense-cost hidden></p>
-          <p class="board-hint board-damage-warning" data-damage-defense-warning role="status" hidden></p>
-          <p class="board-hint">Damage after Toughness and any headshot multiplier spends Endurance first, then Health.</p>
-          <p class="character-error" data-damage-error role="alert"></p>
-          <div class="board-damage-actions">
-            <button class="board-button" type="button" data-damage-cancel autofocus>Cancel</button>
-            <button class="board-button" type="submit" data-damage-confirm>Apply Damage</button>
+            <button type="submit" class="board-button board-send">Save</button>
           </div>
         </form>
       </dialog>

@@ -67,7 +67,7 @@
       "class": "General",
       "rank": 1,
       "name": "Catch a Breather (3 Action)",
-      "actionCost": 2,
+      "actionCost": 3,
       "enduranceCost": 0,
       "description": "Roll 1d10 + Grit + Level, regain that much lost Endurance.",
       "type": "Action"
@@ -160,7 +160,7 @@
       "class": "Brute",
       "rank": 1,
       "name": "Natural Defense",
-      "description": "Gain +1 Physical Toughness when wielding an armor or shield.",
+      "description": "Gain +10 Toughness while wearing armor or with a shield equipped.",
       "type": "Passive"
     },
     {
@@ -2650,7 +2650,7 @@
     {
       "name": "Chain Mail",
       "baseEvasion": 12,
-      "toughness": 3,
+      "toughness": 5,
       "dashPenalty": -2,
       "properties": [],
       "cost": 25
@@ -2658,7 +2658,7 @@
     {
       "name": "Plate Armor",
       "baseEvasion": 10,
-      "toughness": 4,
+      "toughness": 15,
       "dashPenalty": -5,
       "properties": [],
       "cost": 50
@@ -2674,7 +2674,7 @@
     },
     {
       "name": "Buckler",
-      "toughness": 2,
+      "toughness": 4,
       "braceCost": 1,
       "dashPenalty": 0,
       "properties": [
@@ -2685,7 +2685,7 @@
     },
     {
       "name": "Round Shield",
-      "toughness": 3,
+      "toughness": 7,
       "braceCost": 1,
       "dashPenalty": -2,
       "properties": [],
@@ -2693,7 +2693,7 @@
     },
     {
       "name": "Tower Shield",
-      "toughness": 4,
+      "toughness": 12,
       "braceCost": 2,
       "dashPenalty": -3,
       "properties": [],
@@ -2969,7 +2969,7 @@
             },
             {
               "title": "Attack Roll",
-              "content": "# Attack\n## Step 1: Select a Weapon\nChoose a weapon you are currently wielding. If a weapon requires ammunition in order to fire it must be loaded in order to attack with it.\n\n## Step 2: Select an Attack Type\nSome weapons require different skills in order to use them effectively. You will either need to make a Brawn attack, Finesse attack, or Awareness based attack. \n\n## Step 3: Select a Target\nChoose who you would like to attack within range and where you would like to attack them. \nBody- Aiming for the body deals the standard amount of damage on a successful hit.\nHead- Aiming for a creature's head gives an additional +5 to Evasion but they take double damage.\n\n## Step 4: Roll to Hit\nRoll a d20, if your roll is greater than or equal to the Evasion of your opponent, you will deal damage to them. Additionally, you may have training with certain styles of weapons that give you a bonus to attack. Whenever you have a weapon that can benefit from multiple styles of fighting, you may only benefit from one. \n\nUnless specified otherwise, the base Evasion of a creature is 16 + ½ Finesse (rounded down). \n\n## Step 5: Roll damage\nRoll the damage dice associated with your weapon’s attack type and subtract the target’s Physical Toughness from the damage. If a character has a Toughness greater than the amount of damage rolled, they take no damage. Whenever an ability reduces a Toughness, always round up when necessary. When dealing double damage from a headshot, the doubling is done after you subtract the Toughness.\n"
+              "content": "# Attack\n## Step 1: Select a Weapon\nChoose a weapon you are currently wielding. If a weapon requires ammunition in order to fire it must be loaded in order to attack with it.\n\n## Step 2: Select an Attack Type\nSome weapons require different skills in order to use them effectively. You will either need to make a Brawn attack, Finesse attack, or Awareness based attack. \n\n## Step 3: Select a Target\nChoose who you would like to attack within range and where you would like to attack them. \nBody- Aiming for the body deals the standard amount of damage on a successful hit.\nHead- Aiming for a creature's head gives an additional +5 to Evasion but they take double damage.\n\n## Step 4: Roll to Hit\nRoll a d20, if your roll is greater than or equal to the Evasion of your opponent, you will deal damage to them. Additionally, you may have training with certain styles of weapons that give you a bonus to attack. Whenever you have a weapon that can benefit from multiple styles of fighting, you may only benefit from one. \n\nUnless specified otherwise, the base Evasion of a creature is 16 + ½ Finesse (rounded down). \n\n## Step 5: Roll damage\nRoll the damage dice associated with your weapon's attack type. If the target Braces, apply their Damage Reduction percentage. Double the resulting attack damage for a headshot, then round up if the target Braced. Whenever an ability reduces Toughness, round the resulting Toughness up when necessary.\n"
             },
             {
               "title": "Contests",
@@ -3052,11 +3052,11 @@
             },
             {
               "title": "Types of Damage",
-              "content": "# Types of Damage\nDifferent types of attacks can do different types of damage. The most common damage types are Bludgeoning, Piercing, and Slashing damage. These three damage types are known as Physical damage, and are reduced by a character’s physical toughness. The following is a list of all damage types as well as examples of some of the sources:\n\nBludgeoning -> Blunt attacks\n\nPiercing -> Ranged attacks\n\nSlashing -> Sword or Axe attacks\n\nBleeding -> Damage caused from a previous attack which had long lasting effects.\n\nFire -> Grenade attacks\n\nPoison -> Alchemical reagents which could harm you when ingested or exposed to.\n\nHoly -> A special damage type done by abilities of religious significance\n\nUnholy -> A special damage type done by abilities specifically against religious groups.\n"
+              "content": "# Types of Damage\nDifferent types of attacks can do different types of damage. The most common damage types are Bludgeoning, Piercing, and Slashing damage. These three damage types are known as Physical damage. The following is a list of all damage types as well as examples of some of the sources:\n\nBludgeoning -> Blunt attacks\n\nPiercing -> Ranged attacks\n\nSlashing -> Sword or Axe attacks\n\nBleeding -> Damage caused from a previous attack which had long lasting effects.\n\nFire -> Grenade attacks\n\nPoison -> Alchemical reagents which could harm you when ingested or exposed to.\n\nHoly -> A special damage type done by abilities of religious significance\n\nUnholy -> A special damage type done by abilities specifically against religious groups.\n"
             },
             {
               "title": "Preventing Damage",
-              "content": "# Preventing Damage\nWhenever you are hit with an attack, you can spend Endurance to avoid taking damage directly to your Health. Choose from the following options:\n\nDodge- You spend an amount of Endurance equal to the damage that would be taken.\n\nShield Brace- Spend an amount of Endurance equal to the Shield Brace cost. Reduce the damage by your Shield’s Toughness.\n\nWeapon Parry- You lose an amount of Endurance equal to the damage that would be taken and the cost of one attack with your weapon. The opponent attacking gains Difficulty(5) on all attack rolls made against you this turn. \n"
+              "content": "# Preventing Damage\nWhenever you are hit with an attack, you can spend Endurance to avoid taking damage directly to your Health. Choose from the following options:\n\nDodge- You spend an amount of Endurance equal to the damage that would be taken.\n\nBrace- Reduce incoming damage by your Damage Reduction percentage, calculated as Toughness / (Toughness + 5). Round the remaining damage up to the nearest whole number and subtract it from Health. You may include an equipped shield's Toughness by spending its Brace Endurance cost. Any unpaid shield cost comes out of Health.\n\nWeapon Parry- You lose an amount of Endurance equal to the damage that would be taken and the cost of one attack with your weapon. The opponent attacking gains Difficulty(5) on all attack rolls made against you this turn. \n"
             },
             {
               "title": "Combo Action",

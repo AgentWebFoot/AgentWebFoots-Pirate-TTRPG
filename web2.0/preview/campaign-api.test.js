@@ -6,6 +6,7 @@ import { join, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createPreviewServer } from "./server.js";
+import { effectiveToughness } from "../pirate/character-files.js";
 import { distanceInSquares, measureShape } from "./campaign-board-grid.js";
 import { drawingBounds, moveDrawing } from "./campaign-board-drawing.js";
 import { advanceTokenDrag, canSeeInLighting, canSeePoint, crossesWall, lightingWallSegments, stopAtWall, visionPolygon } from "./campaign-board-lighting.js";
@@ -42,7 +43,7 @@ async function fixture(t, initialState) {
   if (initialState) await writeFile(stateFile, JSON.stringify(initialState));
 
   async function start() {
-    server = await createPreviewServer({ stateDirectory });
+    server = await createPreviewServer({ stateDirectory, compendiumFile: new URL("compendium.json", stateDirectory) });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     origin = "http://127.0.0.1:" + server.address().port;
@@ -727,6 +728,36 @@ test("whispers are plain text delivered only to the Sea Master in live chat", as
   }
 });
 
+test("Compendium writers can add class abilities, including to newly created classes", async t => {
+  const { request, stop, start } = await fixture(t);
+  const writer = { username: "Compendium Keeper", role: "owner" };
+  const path = "/writer/ability/add";
+  const ability = { tabId: "classes", classId: "Brute", name: "Stand Firm", rank: 2, type: "Action",
+    description: "Hold your position.", actionCost: 1, enduranceCost: "Weapon" };
+  await request(player, path, { body: ability, status: 403 });
+  await request(writer, path, { body: { ...ability, rank: 0 }, status: 400 });
+  await request(writer, path, { body: { ...ability, classId: "Missing Class" }, status: 400 });
+  await request(writer, path, { body: { ...ability, tabId: "equipment" }, status: 400 });
+  const { configuration, entryId } = await request(writer, path, { body: ability });
+  const entries = configuration.collections.find(collection => collection.id === "classes").entries;
+  assert.deepEqual(entries.find(entry => entry.id === entryId), { id: entryId, class: "Brute", rank: 2,
+    name: "Stand Firm", description: "Hold your position.", type: "Action", actionCost: 1, enduranceCost: "Weapon" });
+  const reference = { tabId: "classes", entryId };
+  await request(writer, "/writer/entry", { body: { reference, values: { name: "Stand Steady" } } });
+  const navigate = (path, title, type) => request(writer, "/writer/navigation", { body: { action: "add", path, title, type } });
+  const page = (await navigate([], "New Classes", "classes")).tabs.at(-1);
+  const group = (await navigate([page.id], "Specialists")).tabs.at(-1).classPageStructure.groups[0];
+  const newClass = (await navigate([page.id, group.key], "Lookout")).tabs.at(-1).classPageStructure.groups[0].classes[0];
+  const passive = await request(writer, path, { body: { tabId: page.id, classId: newClass, name: "Keen Eyes",
+    rank: 1, type: "Passive", description: "Spot hazards from farther away." } });
+  const newCollection = passive.configuration.tabs.at(-1).collectionId;
+  await stop();
+  await start();
+  const { configuration: reloaded } = await request(player, "/preview/compendium");
+  assert.equal(reloaded.collections.find(collection => collection.id === "classes").entries.find(entry => entry.id === entryId).name, "Stand Steady");
+  assert.equal(reloaded.collections.find(collection => collection.id === newCollection).entries[0].id, passive.entryId);
+});
+
 test("compendium section cards are posted to shared campaign chat", async t => {
   const { request } = await fixture(t);
   const { id } = await request(seaMaster, campaigns, { body: { name: "Reference Fleet" }, status: 201 });
@@ -1220,7 +1251,7 @@ test("chat damage applies to a chosen character or NPC token and preserves priva
     body: { characterId: character.id }, status: 201,
   });
   const { id: privateNpc } = await request(seaMaster, "/pirate-system/npc-saves", {
-    body: { npc: { name: "Guard", sideStats: { Health: 9, Endurance: 2, Toughness: 2 } } }, status: 201,
+    body: { npc: { name: "Guard", sideStats: { Health: 9, Endurance: 2, Toughness: 5 } } }, status: 201,
   });
   const { npcs: [{ id: npcId }] } = await request(seaMaster, campaign + "/npcs", {
     body: { npcIds: ["private:" + privateNpc] }, status: 201,
@@ -1254,30 +1285,48 @@ test("chat damage applies to a chosen character or NPC token and preserves priva
   await request(player, apply, { body: { ...target(characterToken), activeRevision: "old" }, status: 409 });
   assert.deepEqual(await request(player, apply, { body: target(characterToken), status: 201 }), { healthLost: 7, enduranceLost: 3 });
   await request(seaMaster, apply, { body: target(characterToken), status: 409 });
-  assert.deepEqual(await request(seaMaster, apply, { body: target(npcToken), status: 201 }), { healthLost: 4, enduranceLost: 2 });
+  await request(seaMaster, apply, { body: { ...target(npcToken), defense: "brace", useShield: true }, status: 400 });
+  assert.deepEqual(await request(seaMaster, apply, {
+    body: { ...target(npcToken), defense: "brace" }, status: 201,
+  }), { healthLost: 5, enduranceLost: 0 });
   const { character: saved } = await request(player, campaign + "/assignments/" + assignmentId);
   assert.deepEqual([saved.health, saved.endurance], [3, 0]);
   await stop();
   await start();
   const { scenes: [{ tokens }], chat } = await request(seaMaster, board);
   const damagedNpc = tokens.find(token => token.id === npcToken);
-  assert.deepEqual(damagedNpc.damageTarget, { health: 5, endurance: 0 });
-  assert.deepEqual(damagedNpc.indicators.slice(0, 2).map(indicator => indicator.value), [5, 0]);
+  assert.deepEqual(damagedNpc.damageTarget, { health: 4, endurance: 2 });
+  assert.deepEqual(damagedNpc.indicators.slice(0, 2).map(indicator => indicator.value), [4, 2]);
   assert.deepEqual(tokens.find(token => token.id === otherNpc).damageTarget, { health: 9, endurance: 2 });
   assert.equal(chat[0].damageRoll.total, 5);
-  assert.deepEqual(chat.slice(1).map(message => [message.character, message.damage.healthLost]), [["Avery", 7], ["Guard", 4]]);
+  assert.deepEqual(chat.slice(1).map(message => [message.character, message.damage.healthLost]), [["Avery", 7], ["Guard", 5]]);
   assert.deepEqual((await request(player, board)).chat, chat);
   assert.deepEqual((await request(visitor, board)).chat, []);
 });
 
-test("chat Take Damage uses equipped shields and parry weapons for the selected defense", async t => {
+test("Brute Toughness requires armor or an equipped shield", () => {
+  const unarmored = { name: "No Armor", toughness: 0 };
+  const noShield = { name: "No Shield", toughness: 0 };
+  const leather = { name: "Leather Armor", toughness: 2 };
+  const buckler = { name: "Buckler", toughness: 4 };
+  assert.equal(effectiveToughness({ brute: true }), 0);
+  assert.equal(effectiveToughness({ brute: true, armor: unarmored, shield: noShield }), 0);
+  assert.equal(effectiveToughness({ brute: true, armor: leather }), 12);
+  assert.equal(effectiveToughness({ brute: true, armor: unarmored, shield: buckler }), 14);
+  assert.equal(effectiveToughness({ brute: true, armor: unarmored, shield: buckler, useShield: false }), 10);
+  assert.equal(effectiveToughness({ brute: true, armor: leather, shield: buckler }), 16);
+  assert.equal(effectiveToughness({ armor: leather, shield: buckler }), 6);
+});
+
+test("chat Take Damage accepts edits to the attack and applies the selected defense", async t => {
   const { request } = await fixture(t);
   const { id } = await request(seaMaster, campaigns, { body: { name: "Defending Fleet" }, status: 201 });
   const campaign = campaigns + "/" + id;
   const { invite } = await request(seaMaster, campaign);
   await request(player, invites + "/join", { body: { token: invite.token } });
   await request(player, saves, { body: {
-    character: { name: "Avery", armor: "Leather Armor", shield: "Round Shield", health: 10, endurance: 2 },
+    character: { name: "Avery", armor: "Leather Armor", shield: "Round Shield", useShield: false,
+      level1: ["Brute"], health: 10, endurance: 2 },
   }, status: 201 });
   const { characters: [character] } = await request(player, campaign + "/characters");
   const { id: assignmentId } = await request(player, campaign + "/assignments", {
@@ -1285,7 +1334,7 @@ test("chat Take Damage uses equipped shields and parry weapons for the selected 
   });
   const { id: privateNpc } = await request(seaMaster, "/pirate-system/npc-saves", {
     body: { npc: {
-      name: "Guard", sideStats: { Health: 9, Endurance: 2, Toughness: 5 },
+      name: "Guard", sideStats: { Health: 20, Endurance: 2, Toughness: 5 },
       selectedArmorName: "Leather Armor", selectedShieldName: "Round Shield",
       selectedWeaponNames: ["Hook"], customWeapons: [{ name: "Hook", enduranceCost: 3 }],
     } }, status: 201,
@@ -1302,28 +1351,38 @@ test("chat Take Damage uses equipped shields and parry weapons for the selected 
   });
   const { id: pcToken } = await place({ id: assignmentId, type: "character" }, 0.25);
   const { id: npcToken } = await place({ id: npcId, type: "npc" }, 0.5);
+  const { id: npcWithoutShield } = await place({ id: npcId, type: "npc" }, 0.75);
   const { scenes: [{ tokens }] } = await request(seaMaster, board);
-  assert.equal(tokens.find(token => token.id === pcToken).damageDefenses.braceCost, 1);
+  const { damageDefenses } = tokens.find(token => token.id === pcToken);
+  assert.equal(damageDefenses.braceCost, 1);
+  assert.equal(damageDefenses.shieldByDefault, false);
+  assert.equal(damageDefenses.shielded.toughnessByType.fire, 19);
+  assert.equal(damageDefenses.unshielded.toughnessByType.fire, 12);
   assert.deepEqual(tokens.find(token => token.id === npcToken).damageDefenses.parryWeapons, [{ name: "Hook", cost: 3 }]);
   await request(player, board + "/rolls", {
     body: {
       assignmentId, check: "attack", label: "Cutlass", mode: "normal", modifier: 5, audience: "everyone",
-      attack: { shot: "body", enduranceCost: 0, damageDice: "5", damageType: "Slashing", properties: "" },
+      attack: { shot: "body", enduranceCost: 0, damageDice: "12", damageType: "Slashing", properties: "" },
     }, status: 201,
   });
   const { chat: [attack] } = await request(seaMaster, board);
   const path = board + "/chat/" + attack.id;
   await request(seaMaster, path + "/damage", { body: {}, status: 201 });
-  const apply = (tokenId, defense, options = {}) => request(seaMaster, path + "/apply-damage", {
-    body: { sceneId, tokenId, defense, parryWeapon: options.weapon }, status: options.status ?? 201,
+  const apply = (tokenId, defense, choices = {}, status = 201) => request(seaMaster, path + "/apply-damage", {
+    body: { sceneId, tokenId, defense, ...choices }, status,
   });
-  await apply(npcToken, "parry", { weapon: "Unequipped", status: 400 });
-  assert.deepEqual(await apply(pcToken, "brace"), { healthLost: 0, enduranceLost: 1 });
-  assert.deepEqual(await apply(npcToken, "parry", { weapon: "Hook" }), { healthLost: 4, enduranceLost: 2 });
+  await apply(npcToken, "parry", { parryWeapon: "Unequipped" }, 400);
+  await apply(pcToken, "brace", { incomingDamage: -1 }, 400);
+  await apply(pcToken, "brace", { damageType: "Unknown" }, 400);
+  const choices = { incomingDamage: 9, damageType: "Fire", headshot: true, useShield: true };
+  assert.deepEqual(await apply(pcToken, "brace", choices), { healthLost: 4, enduranceLost: 1 });
+  assert.deepEqual(await apply(npcToken, "parry", { parryWeapon: "Hook" }), { healthLost: 13, enduranceLost: 2 });
+  assert.deepEqual(await apply(npcWithoutShield, "brace", { useShield: false }), { healthLost: 9, enduranceLost: 0 });
   const { chat } = await request(seaMaster, board);
-  assert.equal(chat[1].damage.defense, "brace");
+  assert.deepEqual(chat[1].damage, { ...choices, defense: "brace", armorPiercing: false, enduranceLost: 1, healthLost: 4 });
   assert.equal(chat[2].damage.defense, "parry");
   assert.equal(chat[2].damage.parryWeapon, "Hook");
+  assert.equal(chat[3].damage.useShield, false);
 });
 
 test("damage taken summaries are public and require edit access to the character", async t => {
@@ -1447,6 +1506,43 @@ test("performing an ability posts the cost and spends Endurance on the intended 
   assert.equal(tokens.find(token => token.id === tokenId).damageTarget.endurance, 1);
   assert.equal(tokens.find(token => token.id === siblingId).damageTarget.endurance, 3);
   assert.deepEqual(chat.map(message => [message.character, message.performed.cost]), [["Avery", 2], ["Guard", 2], ["Guard", 2]]);
+});
+
+test("Catch a Breather rolls the right bonuses and only restores lost Endurance", async t => {
+  const { request } = await fixture(t);
+  const { id } = await request(seaMaster, campaigns, { body: { name: "Recovery Fleet" }, status: 201 });
+  const campaign = campaigns + "/" + id;
+  const { invite } = await request(seaMaster, campaign);
+  await request(player, invites + "/join", { body: { token: invite.token } });
+  await request(player, saves, {
+    body: { character: { name: "Avery", currentLevel: 4, endurance: 2, levelStats: [{ Grit: 3 }], settings: { enduranceMax: 30 } } },
+    status: 201,
+  });
+  const { characters: [character] } = await request(player, campaign + "/characters");
+  const { id: assignmentId } = await request(player, campaign + "/assignments", {
+    body: { characterId: character.id }, status: 201,
+  });
+  const board = campaign + "/board";
+  const perform = (actions, endurance, breather) => request(player, board + "/perform-action", {
+    body: { assignmentId, name: `Catch a Breather (${actions} Action)`, source: "General", description: "",
+      costs: [{ label: "Action Cost", value: String(actions) }], cost: 0, endurance, breather },
+    status: 201,
+  });
+  const two = await perform(2, 2);
+  assert.ok(two.recovery.die >= 1 && two.recovery.die <= 10);
+  assert.equal(two.recovery.level, 0);
+  assert.equal(two.recovery.total, two.recovery.die + 3);
+  assert.equal(two.endurance, 2 + two.recovery.total);
+  const draft = { grit: 5, level: 6, maxEndurance: 30 };
+  const three = await perform(3, 2, draft);
+  assert.ok(three.recovery.die >= 1 && three.recovery.die <= 10);
+  assert.equal(three.recovery.total, three.recovery.die + 5 + 6);
+  assert.equal(three.endurance, 2 + three.recovery.total);
+  const capped = await perform(3, 29, draft);
+  assert.equal(capped.endurance, 30);
+  assert.equal(capped.recovery.regained, 1);
+  const { chat } = await request(player, board);
+  assert.deepEqual(chat.map(message => message.performed.recovery), [two.recovery, three.recovery, capped.recovery]);
 });
 
 test("scene turn order shares sheet and custom entries and advances without losing the active turn", async t => {

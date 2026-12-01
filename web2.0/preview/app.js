@@ -35,6 +35,11 @@ container.classList.toggle("compendium-page", onCompendium);
 const onCharacters = path === "/projects/piratecharactersheet";
 const onShips = path === shipPage.toLowerCase();
 const onCampaigns = path === campaignPage.toLowerCase();
+const pageTitle = tools.get(path)?.[0];
+if (onCompendium) document.title = "Pirate Compendium";
+else if (onCampaigns) document.title = "Pirate Campaigns";
+else if (onShips) document.title = "Pirate Ship Builder";
+else if (pageTitle) document.title = "Pirate " + pageTitle;
 const characterPath = "/projects/PirateCharacterSheet";
 const characterParams = new URLSearchParams(window.location.search);
 const shipCampaign = onShips ? characterParams.get("campaign") : null;
@@ -149,6 +154,7 @@ function writerFor(account) {
   const change = (path, body, { signal } = {}) => request(path, { account, body, signal });
   return {
     saveEntry: changes => change("/writer/entry", changes),
+    addAbility: ability => change("/writer/ability/add", ability),
     deleteAbility: reference => change("/writer/ability/delete", { reference }),
     changeNavigation: changes => change("/writer/navigation", changes),
     saveTypography: settings => change("/writer/typography", settings),

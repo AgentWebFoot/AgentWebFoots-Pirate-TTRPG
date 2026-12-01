@@ -2,6 +2,8 @@ import { attachCampaignFolderDragging, attachCampaignFolderEditor, campaignBoard
 import { compareRosterSheets, folderAncestors } from "./campaign-roster.js";
 import { defaultGrid, defaultSceneColors, defaultSceneScale, maxGridCells, sameSnapGrid, snapBoardPosition } from "/campaign-board-grid.js";
 import { indicatorCount, indicatorLabels } from "/campaign-board-indicators.js";
+import { createDamageDialog, formatDamageAmount } from "/games/PirateSystem/damage-dialog.js";
+import { damageTypeKey, formatBreatherRoll } from "/games/PirateSystem/character-files.js";
 import { conditionKey, createConditionIcon, maxConditionStacks } from "/games/PirateSystem/conditions.js";
 import { mountShipCombat } from "/ships.js";
 import { attachBoardMeasure } from "/campaign-board-measure.js";
@@ -224,15 +226,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
   const archiveMessages = find("[data-chat-archive-messages]");
   const archiveStatus = find("[data-chat-archive-status]");
   const archiveOlder = find("[data-chat-archive-older]");
-  const damageDialog = find("[data-damage-dialog]");
-  const damageForm = damageDialog.querySelector("form");
-  const damageOptions = find("[data-damage-options]");
-  const parryWeaponField = find("[data-parry-weapon-field]");
-  const damageDefenseCost = find("[data-damage-defense-cost]");
-  const damageDefenseWarning = find("[data-damage-defense-warning]");
-  const damageCancel = find("[data-damage-cancel]");
-  const damageConfirm = find("[data-damage-confirm]");
-  const damageError = find("[data-damage-error]");
+  const damageDialog = createDamageDialog(root);
   const roster = find("[data-token-roster]");
   const rosterFolders = find("[data-board-folders]");
   const rosterFolderControls = find("[data-board-folder-controls]");
@@ -289,8 +283,6 @@ export function mountCampaignBoard(container, { request, id, role }) {
   let chatSending = false;
   let chatVersion;
   let archiveSession;
-  let targetedDamage;
-  let damageChoices;
   let gridSizeKey;
   let sceneScaleKey;
   let colorSceneId;
@@ -770,14 +762,15 @@ export function mountCampaignBoard(container, { request, id, role }) {
       const { stat, value, max, canAdjust } = indicator;
       const name = indicatorLabels[stat] ?? `Indicator ${index + 1}`;
       const overMax = max !== undefined && Number.isFinite(value) && value > max;
-      const reading = max === undefined ? value ?? "unavailable"
-        : `${value ?? "unavailable"} of ${max}${overMax ? ", over maximum" : ""}`;
+      const displayValue = Number.isFinite(value) && !Number.isInteger(value) ? formatDamageAmount(value) : value;
+      const reading = max === undefined ? displayValue ?? "unavailable"
+        : `${displayValue ?? "unavailable"} of ${max}${overMax ? ", over maximum" : ""}`;
       if (selected) {
         const badge = document.createElement(canAdjust ? "button" : "span");
         badge.className = "board-indicator-badge";
         badge.classList.toggle("is-over-max", overMax);
         badge.dataset.indicatorSlot = index;
-        badge.textContent = value ?? "—";
+        badge.textContent = displayValue ?? "—";
         if (canAdjust) {
           badge.type = "button";
           badge.setAttribute("aria-label", `Edit ${name}, ${reading}`);
@@ -1792,39 +1785,36 @@ export function mountCampaignBoard(container, { request, id, role }) {
 
   function openDamageDialog(message) {
     const token = damageTargetToken();
-    if (!token?.damageTarget || damageDialog.open) return;
-    targetedDamage = { messageId: message.id, tokenId: token.id, sceneId: currentScene().id, activeRevision: board.activeRevision };
-    const { health, endurance } = token.damageTarget;
-    find("[data-damage-target]").textContent = `${token.label} · ${health} Health · ${endurance} Endurance`;
-    const amount = Math.max(0, message.damageRoll.total);
-    const incoming = find("[data-damage-incoming]");
-    incoming.textContent = `${amount} ${message.attack.damageType || "Physical"} incoming`;
-    if (message.attack.shot === "head") incoming.append(" · ", chatHeadshotLabel());
-    damageError.textContent = "";
-    damageForm.reset();
-    damageChoices = token.damageDefenses ?? { minEndurance: 0, braceCost: 0, parryWeapons: [] };
-    const { parryWeapons } = damageChoices;
-    damageForm.querySelector('[value="parry"]').disabled = !parryWeapons.length;
-    damageForm.elements.parryWeapon.replaceChildren(...parryWeapons.map(({ name, cost }) =>
-      new Option(`${name} (${cost} Endurance)`, name)));
-    updateDamageDefense();
-    damageDialog.showModal();
-  }
-
-  function updateDamageDefense() {
-    if (!targetedDamage || !damageChoices) return;
-    const { defense, parryWeapon } = damageForm.elements;
-    const isParry = defense.value === "parry";
-    parryWeaponField.hidden = parryWeapon.disabled = !isParry;
-    const defenseCost = defense.value === "brace" ? damageChoices.braceCost
-      : isParry ? damageChoices.parryWeapons.find(weapon => weapon.name === parryWeapon.value)?.cost ?? 0 : 0;
-    damageDefenseCost.hidden = defense.value === "dodge";
-    damageDefenseCost.textContent = `Defense costs ${defenseCost} Endurance.`;
-    const targetScene = currentScene();
-    const target = targetScene?.id === targetedDamage.sceneId && targetScene.tokens.find(item => item.id === targetedDamage.tokenId);
-    const available = Math.max(0, (target?.damageTarget?.endurance ?? 0) - damageChoices.minEndurance);
-    damageDefenseWarning.hidden = defenseCost <= available;
-    damageDefenseWarning.textContent = "The remaining defense cost will come out of Health.";
+    if (!token?.damageTarget) return;
+    const { id: sceneId } = currentScene();
+    const { activeRevision } = board;
+    damageDialog.open({
+      initial: {
+        incomingDamage: Math.max(0, message.damageRoll.total),
+        damageType: message.attack.damageType,
+        headshot: message.attack.shot === "head",
+      },
+      getTarget() {
+        const scene = currentScene();
+        const current = scene?.id === sceneId && scene.tokens.find(item => item.id === token.id);
+        if (!current?.damageTarget || !current.damageDefenses) return;
+        const { braceCost, parryWeapons, shielded, unshielded, shieldByDefault, bleed, darkMode, ...limits } = current.damageDefenses;
+        return {
+          label: current.label, darkMode, braceCost, weapons: parryWeapons, bleed, shieldByDefault,
+          shieldAvailable: Boolean(shielded),
+          resources: { ...current.damageTarget, ...limits },
+          toughnessFor(type, useShield) {
+            const { toughnessByType, defaultToughness } = useShield ? shielded : unshielded;
+            const key = damageTypeKey(type);
+            return Object.hasOwn(toughnessByType, key) ? toughnessByType[key] : defaultToughness;
+          },
+        };
+      },
+      onConfirm(choices) {
+        const path = [endpoint, "chat", message.id, "apply-damage"].join("/");
+        return request(path, { body: { sceneId, tokenId: token.id, activeRevision, ...choices } });
+      },
+    });
   }
 
   function renderChatSheetCard({ character, ability, condition, performed }) {
@@ -1840,7 +1830,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
     source.className = "board-chat-card-detail";
     source.textContent = [
       performed ? `${character} performed this action` : character, condition && "Condition", details.source,
-      performed && `${performed.cost} Endurance spent`,
+      performed && (performed.recovery ? formatBreatherRoll(performed.recovery) : `${performed.cost} Endurance spent`),
     ].filter(Boolean).join(" · ");
     card.append(title, source);
     if (rows.length) {
@@ -1881,12 +1871,13 @@ export function mountCampaignBoard(container, { request, id, role }) {
     const defense = { dodge: "Dodge", brace: "Brace", parry: "Parry" }[damage.defense];
     detail.textContent = damage.incomingDamage > 0 ? `${damage.incomingDamage} ${damage.damageType} incoming · ${defense}` : defense;
     if (damage.parryWeapon) detail.append(` (${damage.parryWeapon})`);
+    if (typeof damage.useShield === "boolean") detail.append(damage.useShield ? " (with shield)" : " (without shield)");
     if (damage.headshot) detail.append(" · ", chatHeadshotLabel());
     if (damage.armorPiercing) detail.append(" · Armor Piercing");
     const losses = document.createElement("p");
     losses.textContent = [
-      damage.enduranceLost > 0 && `${damage.enduranceLost} Endurance lost`,
-      damage.healthLost > 0 && `${damage.healthLost} Health lost`,
+      damage.enduranceLost > 0 && `${formatDamageAmount(damage.enduranceLost)} Endurance lost`,
+      damage.healthLost > 0 && `${formatDamageAmount(damage.healthLost)} Health lost`,
     ].filter(Boolean).join(" · ");
     card.append(name, detail);
     if (losses.textContent) card.append(losses);
@@ -2126,27 +2117,6 @@ export function mountCampaignBoard(container, { request, id, role }) {
     return lists;
   }
 
-  function rosterFolderPicker(options, sheet, resource) {
-    const select = document.createElement("select");
-    select.className = "board-roster-folder-picker";
-    select.setAttribute("aria-label", "Folder for " + sheet.name);
-    select.append(new Option("Unfiled", ""), ...options.map(folder => new Option(folder.name, folder.id)));
-    select.value = sheet.folderId ?? "";
-    select.addEventListener("change", () => {
-      const choice = select.value || null;
-      action(async () => {
-        try {
-          await request(`${campaignPath}/${resource}/${sheet.id}/folder`, { body: { folderId: choice } });
-          if (choice) expandRosterFolder(choice);
-        } catch (problem) {
-          select.value = sheet.folderId ?? "";
-          throw problem;
-        }
-      }, select);
-    });
-    return select;
-  }
-
   function renderRoster(scene) {
     const sheets = board?.sheets ?? [];
     const folders = [...(board?.folders ?? [])].sort((a, b) => a.name.localeCompare(b.name));
@@ -2157,10 +2127,6 @@ export function mountCampaignBoard(container, { request, id, role }) {
     rosterKey = key;
     rosterFolderControls.hidden = !canManageFolders;
     const folderLists = renderRosterFolders(folders);
-    const folderIndex = new Map(folders.map(folder => [folder.id, folder]));
-    const options = folders.map(folder => ({
-      id: folder.id, name: folderAncestors(folderIndex, folder.id).reverse().map(item => item.name).join(" / "),
-    })).sort((left, right) => left.name.localeCompare(right.name));
     for (const sheet of [...sheets].sort(compareRosterSheets)) {
       const list = folderLists.get(sheet.folderId) ?? rosterLists.get(sheet.type);
       if (!list) continue;
@@ -2188,7 +2154,6 @@ export function mountCampaignBoard(container, { request, id, role }) {
       name.setAttribute("aria-haspopup", "dialog");
       name.addEventListener("click", () => openSheetPreview(sheet, name));
       row.append(thumbnail, name);
-      if (canManageFolders && folders.length) row.append(rosterFolderPicker(options, sheet, collection));
       list.append(row);
       list.parentElement.hidden = false;
     }
@@ -2352,7 +2317,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
     renderChat();
     renderTurnOrder(scene);
     renderShipCombat(board?.shipCombat, board?.isSeaMaster);
-    if (damageDialog.open && !damageOptions.disabled) updateDamageDefense();
+    damageDialog.refresh();
     renderMap(scene);
     if (sceneChanged && scene) centerCamera();
     measurement.refresh(scene);
@@ -2661,33 +2626,6 @@ export function mountCampaignBoard(container, { request, id, role }) {
     archiveMessages.replaceChildren();
   });
   archiveOlder.addEventListener("click", loadChatHistory);
-  damageCancel.addEventListener("click", () => damageDialog.close());
-  damageDialog.addEventListener("cancel", event => {
-    if (damageConfirm.disabled) event.preventDefault();
-  });
-  damageForm.addEventListener("change", updateDamageDefense);
-  damageForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!targetedDamage || damageConfirm.disabled) return;
-    const { messageId, ...target } = targetedDamage;
-    const { armorPiercing, defense, parryWeapon } = damageForm.elements;
-    const body = {
-      ...target, armorPiercing: armorPiercing.checked, defense: defense.value,
-      parryWeapon: defense.value === "parry" ? parryWeapon.value : undefined,
-    };
-    damageError.textContent = "";
-    damageConfirm.disabled = damageCancel.disabled = true;
-    damageOptions.disabled = true;
-    try {
-      await request(`${endpoint}/chat/${messageId}/apply-damage`, { body });
-      damageDialog.close();
-    } catch (problem) {
-      damageError.textContent = problem.message;
-    } finally {
-      damageConfirm.disabled = damageCancel.disabled = false;
-      damageOptions.disabled = false;
-    }
-  });
   chatInput.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
@@ -3665,6 +3603,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
   return () => {
     stream.abort();
     boardCompendium?.destroy();
+    damageDialog.destroy();
     stopPan();
     clearPings();
     artworkObserver.disconnect();

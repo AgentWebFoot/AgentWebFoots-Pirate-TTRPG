@@ -1,7 +1,8 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
-  characterStats, defenseEnduranceCost, headshotAttackPenalty, headshotDamageMultiplier, maxRollModifier,
-  resolveIncomingDamage, typedToughness,
+  bleedingDamage, breatherActionCost, characterStats, damageTypeKey, damageTypes, defenseEnduranceCost,
+  headshotAttackPenalty, headshotDamageMultiplier, maxRollModifier,
+  effectiveToughness, resolveIncomingDamage,
 } from "../pirate/character-files.js";
 import { rm } from "node:fs/promises";
 import { readImage, saveImage } from "./images.js";
@@ -369,10 +370,33 @@ export function createCampaignBoardApi({
     if (Number.isFinite(health.value) && Number.isFinite(endurance.value)) return { health, endurance };
   }
 
-  function damageDefenses(stats) {
-    const { shield, weapons = [] } = stats?.defense ?? {};
+  function damageLimits(token, stats, resources) {
     return {
+      minHealth: stats?.minima?.health ?? 0,
       minEndurance: stats?.minima?.endurance ?? 0,
+      maxHealth: token.link.type === "character" && !resources.health.overrides.length ? stats?.maxima.health : undefined,
+      maxEndurance: token.link.type === "character" && !resources.endurance.overrides.length ? stats?.maxima.endurance : undefined,
+    };
+  }
+
+  function damageDefenses(token, stats, resources) {
+    const protection = stats?.defense ?? {};
+    const { armor, shield, weapons = [], darkMode = true } = protection;
+    const typedEntries = [armor, shield].flatMap(item => Array.isArray(item?.toughnessEntries) ? item.toughnessEntries : []);
+    const keys = new Set([...damageTypes, ...typedEntries.map(entry => entry?.type)].map(damageTypeKey).filter(Boolean));
+    function toughnessProfile(useShield) {
+      const setup = { ...protection, useShield };
+      return {
+        defaultToughness: effectiveToughness(setup, ""),
+        toughnessByType: Object.fromEntries([...keys].map(key => [key, effectiveToughness(setup, key)])),
+      };
+    }
+    return {
+      ...damageLimits(token, stats, resources), darkMode,
+      bleed: protection.bleed ?? bleedingDamage(token.conditions),
+      unshielded: toughnessProfile(false),
+      shielded: shield ? toughnessProfile(true) : undefined,
+      shieldByDefault: Boolean(shield) && protection.useShield !== false,
       braceCost: defenseEnduranceCost("brace", shield),
       parryWeapons: weapons.filter(weapon => typeof weapon.name === "string")
         .map(weapon => ({ name: weapon.name, cost: defenseEnduranceCost("parry", null, weapon) })),
@@ -539,7 +563,7 @@ export function createCampaignBoardApi({
             lightRadius: isSeaMaster || (playerToken && controlsToken(token, sheet?.ownerId, user)) ? token.lightRadius ?? 0 : undefined,
             visionPlayers: isSeaMaster ? viewers : undefined,
             damageTarget: resources && { health: resources.health.value, endurance: resources.endurance.value },
-            damageDefenses: resources && damageDefenses(getSheetValues(sheet)),
+            damageDefenses: resources && damageDefenses(token, getSheetValues(sheet), resources),
             ownerId: isSeaMaster ? sheet?.ownerId : undefined,
             controllers: isSeaMaster ? token.controllers : undefined,
             link: sheet?.visible ? token.link : undefined,
@@ -803,8 +827,13 @@ export function createCampaignBoardApi({
       });
     }
     if (resource === "chat" && parts.length === 3 && action === "apply-damage" && method === "POST") {
-      const { sceneId: targetSceneId, tokenId, activeRevision, armorPiercing = false, defense = "dodge", parryWeapon } = body ?? {};
+      const { sceneId: targetSceneId, tokenId, activeRevision, armorPiercing = false, defense = "dodge", parryWeapon,
+        incomingDamage: enteredDamage, damageType: enteredType, headshot: enteredHeadshot, useShield } = body ?? {};
       if (typeof targetSceneId !== "string" || typeof tokenId !== "string" || typeof armorPiercing !== "boolean" ||
+        (enteredDamage !== undefined && (!Number.isFinite(enteredDamage) || enteredDamage < 0 || !Number.isFinite(enteredDamage * 2))) ||
+        (enteredType !== undefined && typeof enteredType !== "string") ||
+        (enteredHeadshot !== undefined && typeof enteredHeadshot !== "boolean") ||
+        (useShield !== undefined && (defense !== "brace" || typeof useShield !== "boolean")) ||
         !["dodge", "brace", "parry"].includes(defense)) {
         return fail(400, "Select a token and choose how to apply the damage.");
       }
@@ -833,22 +862,24 @@ export function createCampaignBoardApi({
         const stats = sheetStats(next, sheet, type);
         const resources = damageResources(token, stats);
         if (!resources || !stats) return fail(400, "This token needs Health and Endurance values to take damage.");
-        const { armor, shield, weapons = [], armorToughness, armorBreaker, bleed } = stats.defense ?? {};
+        const protection = stats.defense ?? {};
+        const { shield, weapons = [], bleed = bleedingDamage(token.conditions) } = protection;
+        if (useShield && !shield) return fail(400, "Choose a token with an equipped shield to use it.");
+        const bracingWithShield = defense === "brace" && Boolean(shield) && (useShield ?? protection.useShield ?? true);
         const weapon = defense === "parry" && typeof parryWeapon === "string" && weapons.find(item => item.name === parryWeapon);
         if (defense === "parry" && !weapon) return fail(400, "Choose a weapon equipped by this token to parry.");
-        const enduranceCost = defenseEnduranceCost(defense, shield, weapon);
-        const incomingDamage = Math.max(0, entry.damageRoll.total);
-        const damageType = entry.attack.damageType || "Physical";
-        const headshot = entry.attack.shot === "head";
+        const enduranceCost = defenseEnduranceCost(defense, bracingWithShield ? shield : null, weapon);
+        const incomingDamage = enteredDamage ?? Math.max(0, entry.damageRoll.total);
+        const rolledType = entry.attack.damageType || "Physical";
+        const damageType = enteredType === undefined ? rolledType :
+          [...damageTypes, rolledType].find(type => damageTypeKey(type) === damageTypeKey(enteredType));
+        if (!damageType) return fail(400, "Choose a damage type.");
+        const headshot = enteredHeadshot ?? (entry.attack.shot === "head");
         const { nextHealth, nextEndurance, healthLost, enduranceLost } = resolveIncomingDamage({
-          incoming: incomingDamage, headshot, armorPiercing,
-          toughness: (armorToughness == null ? typedToughness(armor, damageType) : Number(armorToughness) || 0) +
-            (defense === "brace" ? typedToughness(shield, damageType) : 0),
-          armorBreaker, bleed, enduranceCost,
+          incoming: incomingDamage, headshot, armorPiercing, defense,
+          toughness: effectiveToughness({ ...protection, useShield: bracingWithShield }, damageType), bleed, enduranceCost,
           health: resources.health.value, endurance: resources.endurance.value,
-          minHealth: stats.minima?.health, minEndurance: stats.minima?.endurance,
-          maxHealth: type === "character" && !resources.health.overrides.length ? stats.maxima.health : undefined,
-          maxEndurance: type === "character" && !resources.endurance.overrides.length ? stats.maxima.endurance : undefined,
+          ...damageLimits(token, stats, resources),
         });
         for (const [stat, value, lost] of [["health", nextHealth, healthLost], ["endurance", nextEndurance, enduranceLost]]) {
           if (!lost) continue;
@@ -865,6 +896,7 @@ export function createCampaignBoardApi({
           character: token.customLabel ?? sheetToken(next, sheet, type).name,
           damage: {
             incomingDamage, damageType, defense, headshot, armorPiercing, enduranceLost, healthLost,
+            ...(defense === "brace" && { useShield: bracingWithShield }),
             ...(weapon && { parryWeapon: weapon.name }),
           },
         });
@@ -942,11 +974,13 @@ export function createCampaignBoardApi({
     if (resource === "perform-action" && parts.length === 1 && method === "POST") {
       const ability = chatAbility(body);
       const link = chatSheetLink(body ?? {});
-      const { cost, endurance, minEndurance = 0, target } = body ?? {};
+      const { cost, endurance, minEndurance = 0, target, breather } = body ?? {};
       if (!ability || !link || !Number.isFinite(cost) || cost < 0 || !Number.isFinite(endurance) ||
         !Number.isFinite(minEndurance) || (target && link.type !== "npc")) {
         return fail(400, "Choose an action and enter a valid Endurance cost.");
       }
+      const breatherCost = link.type === "character" ? breatherActionCost(ability.name) : 0;
+      if (breatherCost && cost !== 0) return fail(400, "Catch a Breather has no Endurance cost.");
       return update(next => {
         const current = findCampaign(next, id, user);
         if (!current) return missing();
@@ -978,7 +1012,20 @@ export function createCampaignBoardApi({
         if (cost > Math.max(0, currentEndurance - (isNpc ? 0 : minEndurance))) {
           return fail(409, "There is not enough Endurance to perform this action.");
         }
-        const remaining = currentEndurance - cost;
+        let remaining = currentEndurance - cost;
+        let recovery;
+        if (breatherCost) {
+          const saved = breather === undefined ? sheetStats(next, sheet, "character") : undefined;
+          const { grit, level, maxEndurance } = breather ?? { grit: saved?.grit, level: saved?.level, maxEndurance: saved?.maxima.endurance };
+          if (!Number.isFinite(grit) || !Number.isInteger(level) || level < 1 || level > 20 || !Number.isFinite(maxEndurance)) {
+            return fail(400, "Catch a Breather needs valid Grit, Level, and maximum Endurance.");
+          }
+          const die = randomInt(1, 11);
+          const levelBonus = breatherCost === 3 ? level : 0;
+          const total = die + grit + levelBonus;
+          remaining = Math.max(currentEndurance, Math.min(maxEndurance, currentEndurance + Math.max(0, total)));
+          recovery = { die, grit, level: levelBonus, total, regained: remaining - currentEndurance };
+        }
         if (isNpc && cost > 0) {
           if (token) {
             for (const indicator of resource.overrides) indicator.value = remaining;
@@ -990,18 +1037,19 @@ export function createCampaignBoardApi({
           sender: current.members.find(member => member.id === user).name,
           character: token?.customLabel ?? sheetToken(next, sheet, link.type).name, ability,
           ...(token?.layer === "sea-master" && { audience: "secret", authorId: user }),
-          performed: { cost },
+          performed: { cost, ...(recovery && { recovery }) },
         });
-        return result({ endurance: remaining }, 201);
+        return result({ endurance: remaining, ...(recovery && { recovery }) }, 201);
       });
     }
     if (resource === "damage-taken" && parts.length === 1 && method === "POST") {
       const link = chatSheetLink(body ?? {});
-      const { incomingDamage, enduranceLost, healthLost, defense, headshot, armorPiercing } = body ?? {};
+      const { incomingDamage, enduranceLost, healthLost, defense, headshot, armorPiercing, useShield } = body ?? {};
       const damageType = boundedText(body?.damageType, 30);
       const amounts = [incomingDamage, enduranceLost, healthLost];
       if (link?.type !== "character" || !damageType || !["dodge", "brace", "parry"].includes(defense) ||
         typeof headshot !== "boolean" || typeof armorPiercing !== "boolean" ||
+        (useShield !== undefined && (defense !== "brace" || typeof useShield !== "boolean")) ||
         amounts.some(amount => !Number.isFinite(amount) || amount < 0) || !amounts.some(amount => amount > 0)) {
         return fail(400, "Choose a character, valid damage amounts, and a defense.");
       }
@@ -1017,7 +1065,8 @@ export function createCampaignBoardApi({
           id: randomUUID(), type: "damage-taken", createdAt: new Date().toISOString(),
           sender: current.members.find(member => member.id === user).name,
           character: sheetToken(next, sheet, link.type).name,
-          damage: { incomingDamage, damageType, defense, headshot, armorPiercing, enduranceLost, healthLost },
+          damage: { incomingDamage, damageType, defense, headshot, armorPiercing, enduranceLost, healthLost,
+            ...(useShield !== undefined && { useShield }) },
         };
         appendChat(board, message);
         return result({ id: message.id }, 201);

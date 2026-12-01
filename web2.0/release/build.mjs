@@ -12,13 +12,23 @@ const write = async (file, text) => {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text, { flag: "wx" });
 };
-const base = "/games/PirateV2";
+const base = "/games/PirateSystem";
+const apiBase = "/pirate-system/api";
 const pages = new Map(Object.entries({
   PirateCharacterSheet: "characters.html", PirateCampaigns: "campaigns.html",
   PirateShipBuilder: "ships.html", PirateNpcBuilder: "npcs.html",
   PirateCustomItem: "expansions.html", PirateCustom: "expansions.html",
   PirateCompendium: "compendium.html", Pirate: "index.html",
 }));
+const titles = {
+  "index.html": "Pirate TTRPG | Travelers Tavern",
+  "campaigns.html": "Pirate Campaigns",
+  "characters.html": "Pirate Character Sheet",
+  "compendium.html": "Pirate Compendium",
+  "expansions.html": "Pirate Expansions",
+  "npcs.html": "Pirate NPC Builder",
+  "ships.html": "Pirate Ship Builder",
+};
 const browsers = [
   "campaigns.js", "campaign-roster.js", "character-library.js", "campaign-board.js",
   "campaign-board-grid.js", "campaign-board-measure.js", "campaign-board-drawing.js",
@@ -44,12 +54,11 @@ function removeSection(text, first, next, replacement = "") {
 }
 
 function browserPaths(text) {
+  text = text.replaceAll("/games/PirateSystem/", base + "/pirate/");
   for (const [page, file] of pages) text = text.replaceAll("/projects/" + page, base + "/" + file);
   for (const file of browsers) text = text.replaceAll(`"/${file}"`, `"./${file}"`);
-  return text.replaceAll("/games/PirateSystem/", base + "/pirate/")
-    .replaceAll('"/compendium/', `"${base}/compendium/`)
+  return text.replaceAll('"/compendium/', `"${base}/compendium/`)
     .replaceAll('"/compendium-theme.css"', `"${base}/compendium-theme.css"`)
-    .replaceAll('"/images/"', `"${base}/api/images/"`)
     .replaceAll('"/preview/compendium"', '"/compendium"')
     .replaceAll("characterSheet_", "pirateV2_characterSheet_")
     .replaceAll("pirate-homebrew-builder-v1", "pirate-v2-homebrew-builder-v1")
@@ -58,17 +67,38 @@ function browserPaths(text) {
 
 await mkdir(dirname(target), { recursive: true });
 await mkdir(target);
-const sourceHtml = await read("preview/index.html");
+const sourceHtml = (await read("preview/index.html")).replaceAll("\r\n", "\n");
 const html = browserPaths(removeSection(sourceHtml, '  <header class="simulator">', '  <div class="preview-content">',
   '  <header class="pirate-v2-header" aria-label="Pirate Web 2.0"></header>\n'))
-  .replace("Pirate TTRPG Preview", "Pirate Web 2.0")
   .replace('href="/style.css"', 'href="./style.css"')
   .replace('src="/app.js"', 'src="./site-app.js"');
-for (const file of new Set(pages.values())) await write("site/" + file, html);
+const homeStart = '  <template id="pirate-home">\n    <section class="pirate-home">';
+const homeEnd = "    </section>\n  </template>";
+const homeMarkup = html.split(homeStart)[1].split(homeEnd)[0];
+const home = removeSection(html, '  <div class="preview-content">', '  <template id="ship-builder">',
+  `  <div class="preview-content">
+    <a class="pirate-back" href="/projects" aria-label="Back to projects">Projects</a>
+    <main id="compendium-preview" class="pirate-home">${homeMarkup}    </main>
+  </div>
+`).replace('aria-label="Pirate Web 2.0"', 'aria-label="Pirate TTRPG"')
+  .replace(">Character</a>", ">Characters</a>")
+  .replace(">Campaign</a>", ">Campaigns</a>");
+for (const [file, title] of Object.entries(titles)) {
+  await write("site/" + file, (file === "index.html" ? home : html).replace("Pirate TTRPG Preview", title));
+}
 
 let css = removeSection(await read("preview/style.css"), ".simulator {", ".preview-content {");
 css = removeSection(css, ".on-campaign-board .simulator {", ".campaign-board {");
 css = replaceRequired(css, "padding-inline: 90px 82px;", "padding-inline: 90px 48px;");
+css = replaceRequired(css, ".preview-content:has(.pirate-home), #compendium-preview:has(.pirate-home) {", ".preview-content:has(.pirate-home) {");
+css = replaceRequired(css, "\n.pirate-home {", `
+.preview-content:has(.pirate-home) .pirate-back {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 1;
+}
+.pirate-home {`);
 await write("site/style.css", css + `
 .pirate-v2-header { display: flex; justify-content: flex-end; padding: 5px 10px; background: #21160d; }
 .on-campaign-board .pirate-v2-header { position: absolute; z-index: 4; top: 11px; right: 10px; padding: 0; background: transparent; }
@@ -76,12 +106,17 @@ await write("site/style.css", css + `
 .pirate-install-notice a { color: inherit; }
 `);
 await write("site/compendium-theme.css", await read("preview/compendium-theme.css"));
-await write("site/site-app.js", await read("release/site-app.js"));
+for (const file of ["site-app.js", "pirate-settings.js"]) {
+  await write("site/" + file, await read("release/" + file));
+}
 for (const module of browsers) {
   let text = browserPaths(await read("preview/" + module));
   if (module === "campaigns.js") text = replaceRequired(text, "apiUrl: window.location.origin, role, campaign",
-    `apiUrl: window.location.origin + "${base}/api", role, campaign`);
-  if (module === "equipment-compendium.js") text = text.replace("}:${accountKey}", "}:v2:${accountKey}");
+    `apiUrl: window.location.origin + "${apiBase}", role, campaign`);
+  if (module === "equipment-compendium.js") {
+    text = text.replace("}:${accountKey}", "}:v2:${accountKey}")
+      .replace('imageBaseUrl: "/images/"', `imageBaseUrl: "${apiBase}/images/"`);
+  }
   await write("site/" + module, text);
 }
 
@@ -105,7 +140,7 @@ for (const file of await readdir(resolve(project, "pirate"))) {
       text = replaceRequired(text, "fetch(CAMPAIGN_NPC_PATH,", "fetch(API_URL + CAMPAIGN_NPC_PATH,");
     }
     if (file === "campaign-sheet-chat.js") {
-      text = replaceRequired(text, 'const board = "/pirate-campaigns/', `const board = "${base}/api/pirate-campaigns/`);
+      text = replaceRequired(text, 'const board = "/pirate-campaigns/', `const board = "${apiBase}/pirate-campaigns/`);
     }
     if (file === "bug-report.js") text = replaceRequired(text, 'document.querySelector(".simulator")', 'document.querySelector(".pirate-v2-header")');
     if (file === "bug-report.css") text = text.split(".simulator .pirate-bug-report")[0];
@@ -115,7 +150,7 @@ for (const file of await readdir(resolve(project, "pirate"))) {
 
 await write("site/pirate/site-frame.js", `(() => {
   const url = new URL(location.href);
-  const scopedApi = location.origin + "${base}/api";
+  const scopedApi = location.origin + "${apiBase}";
   if (url.searchParams.get("apiUrl") !== scopedApi) {
     url.searchParams.set("apiUrl", scopedApi);
     history.replaceState(history.state, "", url);
@@ -128,6 +163,7 @@ for (const name of ["react", "react-dom"]) {
   await cp(resolve(project, `node_modules/${name}/LICENSE`), resolve(target, `site/vendor/${name}-LICENSE.txt`));
 }
 await cp(resolve(project, "node_modules/compendium/src"), resolve(target, "site/compendium"), { recursive: true });
+await cp(resolve(project, "compendium"), resolve(target, "site/compendium"), { recursive: true });
 
 for (const file of serverModules) await write("backend/server/" + file, await read("preview/" + file));
 let api = await read("preview/pirate-api.js");

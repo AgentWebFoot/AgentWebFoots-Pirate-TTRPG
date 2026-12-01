@@ -7,6 +7,11 @@
 
 body { margin: 0; }
 
+body:has(#compendium-preview:empty) {
+  min-height: 100dvh;
+  background: var(--pirate-page-gradient);
+}
+
 .simulator {
   position: relative;
   box-sizing: border-box;
@@ -165,11 +170,14 @@ body:has(.pirate-home, .character-library, .compendium-page) {
 .pirate-links a { text-decoration: none; }
 .pirate-home button { cursor: pointer; }
 .pirate-settings { position: absolute; top: 1rem; right: 1rem; }
-.pirate-home dialog { width: min(32rem, 85vw); box-sizing: border-box; border: 1px solid #b3894d; border-radius: 0.5rem; background: #f6edd7; color: #2f2417; }
+.pirate-home dialog { width: min(32rem, 90vw); max-height: 85dvh; box-sizing: border-box; border: 1px solid #b3894d; border-radius: 0.5rem; background: #f6edd7; color: #2f2417; }
 .pirate-home dialog::backdrop { background: #130e09a8; }
 .pirate-dialog-header, .pirate-role-list label { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .pirate-dialog-header h2 { margin: 0; }
 .pirate-role-list label { padding: 0.5rem 0; border-top: 1px solid #b3894d; }
+.pirate-role-list label span { overflow-wrap: anywhere; }
+.pirate-role-list label small { display: block; }
+.pirate-role-list select { max-width: 45%; font: inherit; }
 
 .preview-content:has(.character-library) {
   display: grid;
@@ -1118,7 +1126,7 @@ button.board-indicator-badge:hover { background: #344441; }
 .board-door-switch input:disabled { opacity: .55; cursor: default; }
 .board-grid-size-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .board-dice-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.board-tools input:not([type="checkbox"]), .board-tools select, .board-tools textarea, .board-chat-form textarea {
+:is(.board-tools, .board-turn-edit-dialog) input:not([type="checkbox"]), .board-tools select, .board-tools textarea, .board-chat-form textarea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -1346,15 +1354,6 @@ body:has(.ship-builder) {
 .board-roster [data-roster-drop="before"] { box-shadow: inset 0 2px var(--board-accent); }
 .board-roster [data-roster-drop="after"] { box-shadow: inset 0 -2px var(--board-accent); }
 .board-roster [data-roster-drop="inside"] { outline: 2px solid var(--board-accent); outline-offset: 2px; }
-.board-roster-folder-picker {
-  grid-column: 2;
-  min-width: 0;
-  padding: 4px;
-  border: 1px solid var(--board-line);
-  border-radius: 4px;
-  background: #172023;
-  color: var(--board-text);
-}
 .board-roster-sheet {
   padding: 0;
   border: 0;
@@ -1431,7 +1430,7 @@ body:has(.ship-builder) {
 .board-roll-damage { margin-top: 8px; }
 .board-chat-damage { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--board-line); }
 .board-chat-damage [data-take-damage] { margin-top: 6px; }
-.board-damage-dialog, .board-turn-edit-dialog, .campaign-board .board-condition-dialog {
+.campaign-board .board-turn-edit-dialog, .campaign-board .board-condition-dialog {
   box-sizing: border-box;
   width: min(410px, calc(100% - 24px));
   border: 1px solid var(--board-line);
@@ -1440,9 +1439,8 @@ body:has(.ship-builder) {
   color: var(--board-text);
   padding: 16px;
 }
-.board-damage-dialog::backdrop, .board-turn-edit-dialog::backdrop, .campaign-board .board-condition-dialog::backdrop { background: #0a1216b3; }
-:is(.board-damage-dialog, .board-turn-edit-dialog, .board-condition-dialog) :is(h2, p) { margin: 0; }
-.board-turn-edit-dialog .board-tools { padding: 0; border-bottom: 0; }
+.campaign-board .board-turn-edit-dialog::backdrop, .campaign-board .board-condition-dialog::backdrop { background: #0a1216b3; }
+:is(.board-turn-edit-dialog, .board-condition-dialog) :is(h2, p) { margin: 0; }
 .board-condition-dialog .board-tools { padding: 0; border: 0; }
 .board-condition-dialog .board-chat-archive-header { padding: 0 0 10px; }
 .campaign-board .board-condition-dialog .character-error { color: #ffd1c3; }
@@ -1453,19 +1451,7 @@ body:has(.ship-builder) {
 .board-condition-list li > span { display: flex; align-items: center; gap: 0.35em; margin-inline-end: auto; }
 .board-condition-list .condition-icon { flex: none; }
 [data-turn-edit-error]:empty { display: none; }
-.board-damage-dialog [data-damage-error]:empty { display: none; }
-.board-damage-options { min-width: 0; margin: 0; border: 1px solid var(--board-line); border-radius: 6px; }
-.board-damage-modes { display: flex; flex-wrap: wrap; gap: 8px 12px; }
-.board-damage-options select {
-  width: 100%;
-  padding: 5px;
-  border: 1px solid var(--board-line);
-  border-radius: 5px;
-  background: #172426;
-  color: var(--board-text);
-}
-.board-damage-dialog .board-damage-warning { color: #ffbc94; }
-.board-damage-actions, .board-turn-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.board-turn-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .board-chat-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--board-line); }
 .board-chat-form textarea { resize: vertical; max-height: 140px; font-size: 0.86rem; }
 .board-chat-status { grid-column: 1 / -1; color: var(--board-muted); }

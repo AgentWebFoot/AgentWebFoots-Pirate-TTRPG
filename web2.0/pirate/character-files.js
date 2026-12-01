@@ -10,19 +10,45 @@ export const characterStats = {
 export const maxRollModifier = 99999;
 export const headshotAttackPenalty = 5;
 export const headshotDamageMultiplier = 2;
+export const damageTypes = ["Physical", "Bludgeoning", "Piercing", "Slashing", "Holy", "Unholy", "Bleeding", "Fire", "Poison"];
+export const damageTypeKey = value => String(value || "").trim().toLowerCase();
+export const breatherActionCost = name => {
+  if (name === "Catch a Breather (2 Action)") return 2;
+  if (name === "Catch a Breather (3 Action)") return 3;
+  return 0;
+};
+
+export function formatBreatherRoll({ die, grit, level, regained }) {
+  return `d10 (${die}) + Grit (${grit})${level ? ` + Level (${level})` : ""} · ${Number(regained.toFixed(2))} Endurance regained`;
+}
 const supportedVersions = new Set([1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7]);
 const isRecord = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-export function typedToughness(stats, damageType) {
+function typedToughness(stats, damageType) {
   if (!stats) return 0;
-  const normalize = value => String(value || "").trim().toLowerCase();
-  const requested = normalize(damageType);
+  const requested = damageTypeKey(damageType);
   const entries = Array.isArray(stats.toughnessEntries) ? stats.toughnessEntries : [];
-  const exact = entries.find(entry => normalize(entry?.type) === requested);
+  const exact = entries.find(entry => damageTypeKey(entry?.type) === requested);
   if (exact) return Number(exact.amount) || 0;
+  if (!entries.length) return Number(stats.toughness) || 0;
   if (!["physical", "bludgeoning", "piercing", "slashing"].includes(requested)) return 0;
-  const physical = entries.find(entry => normalize(entry?.type) === "physical");
+  const physical = entries.find(entry => damageTypeKey(entry?.type) === "physical");
   return Number(physical ? physical.amount : stats.toughness) || 0;
+}
+
+export function effectiveToughness({
+  armor, shield, toughnessOverride, armorBreaker, brute, useShield = true,
+}, damageType = "Physical") {
+  const hasArmor = armor && armor.name !== "No Armor";
+  const hasShield = shield && shield.name !== "No Shield";
+  const bruteBonus = brute && (hasArmor || hasShield) ? 10 : 0;
+  const base = typedToughness(armor, damageType) + (useShield ? typedToughness(shield, damageType) : 0) + bruteBonus;
+  const toughness = Number(toughnessOverride ?? base - Math.max(0, Number(armorBreaker) || 0));
+  return Number.isFinite(toughness) ? Math.max(0, toughness) : 0;
+}
+
+export function damageReduction(toughness) {
+  return toughness / (toughness + 5);
 }
 
 export function bleedingDamage(conditions) {
@@ -40,28 +66,32 @@ export function defenseEnduranceCost(defense, shield, weapon) {
 }
 
 export function resolveIncomingDamage({
-  incoming, toughness, armorBreaker = 0, armorPiercing, headshot, bleed = 0, enduranceCost = 0,
+  incoming, toughness, defense, armorPiercing, headshot, bleed = 0, enduranceCost = 0,
   health, endurance, minHealth = 0, minEndurance = 0, maxHealth = Infinity, maxEndurance = Infinity,
 }) {
-  const mitigatedToughness = Math.max(0, toughness - armorBreaker) / (armorPiercing ? 2 : 1);
-  const baseDamage = Math.max(0, incoming - mitigatedToughness);
-  const totalDamage = baseDamage * (headshot ? headshotDamageMultiplier : 1) + bleed + enduranceCost;
+  const bracing = defense === "brace";
+  const bracedToughness = bracing ? toughness / (armorPiercing ? 2 : 1) : 0;
+  const reduction = damageReduction(bracedToughness);
+  const hit = Math.max(0, incoming) * (headshot ? headshotDamageMultiplier : 1);
+  // Multiply before dividing so an exact whole result stays whole before rounding up.
+  const numerator = hit * 5;
+  const reducedHit = Number.isFinite(numerator) ? numerator / (bracedToughness + 5) : hit * (5 / (bracedToughness + 5));
+  const attackDamage = bracing ? Math.ceil(reducedHit) : hit;
+  const damage = attackDamage + bleed;
+  const totalDamage = damage + enduranceCost;
+  const enduranceCharge = bracing ? enduranceCost : totalDamage;
   const availableEndurance = Math.max(0, endurance - minEndurance);
-  const nextEndurance = Math.max(minEndurance, Math.min(endurance - Math.min(availableEndurance, totalDamage), maxEndurance));
-  const nextHealth = Math.max(minHealth, Math.min(health - Math.max(0, totalDamage - availableEndurance), maxHealth));
+  const nextEndurance = Math.max(minEndurance, Math.min(endurance - Math.min(availableEndurance, enduranceCharge), maxEndurance));
+  const healthDamage = Math.max(0, enduranceCharge - availableEndurance) + (bracing ? damage : 0);
+  const nextHealth = Math.max(minHealth, Math.min(health - healthDamage, maxHealth));
   return {
-    mitigatedToughness, baseDamage, totalDamage, availableEndurance, nextHealth, nextEndurance,
+    reduction, attackDamage, totalDamage, availableEndurance, nextHealth, nextEndurance,
     healthLost: Math.max(0, health - nextHealth), enduranceLost: Math.max(0, endurance - nextEndurance),
   };
 }
 
-export function characterProtection({ settings = {}, finesse, armor, shield, useShield }) {
-  const armorBreaker = Math.max(0, Number(settings.armorBreaker) || 0);
-  const baseToughness = Number(armor?.toughness ?? 0) + (useShield ? Number(shield?.toughness ?? 0) : 0);
-  return {
-    evasion: settings.evasionOverride ?? Number(armor?.baseEvasion ?? 16) + Math.floor(finesse / 2),
-    toughness: settings.toughnessOverride ?? Math.max(0, baseToughness - armorBreaker),
-  };
+export function characterEvasion(settings, finesse, armor) {
+  return settings.evasionOverride ?? Number(armor?.baseEvasion ?? 16) + Math.floor(finesse / 2);
 }
 
 export function characterResourceMaxima(stats, level, settings) {

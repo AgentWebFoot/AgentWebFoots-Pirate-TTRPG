@@ -74,6 +74,43 @@ export function createCompendiumStore(compendiumFile, { loadSeed, getSeedVersion
     });
   }
 
+  function addCompendiumAbility({ tabId, classId, name, rank, type, description, actionCost, enduranceCost, cost } = {}) {
+    name = typeof name === "string" ? name.trim() : "";
+    description = typeof description === "string" ? description.trim() : "";
+    if (!name || name.length > 200 || !description || description.length > 16000 || !Number.isInteger(rank) ||
+      rank < 1 || rank > 5 || !["Action", "Passive", "Selection"].includes(type)) {
+      throw new TypeError("Enter an ability name, rank from 1 to 5, type, and description.");
+    }
+    const optionalCost = value => {
+      if (typeof value === "string" && value.trim().length <= 200) return value.trim();
+      throw new TypeError("Enter a valid cost.");
+    };
+    const entry = { id: randomUUID(), class: classId, rank, name, description, type };
+    if (type === "Action") {
+      if (!Number.isSafeInteger(actionCost) || actionCost < 0) throw new TypeError("Enter a valid Action Cost.");
+      entry.actionCost = actionCost;
+      const endurance = optionalCost(enduranceCost ?? "");
+      entry.enduranceCost = Number.isFinite(Number(endurance)) && Number(endurance) >= 0 ? Number(endurance) : endurance;
+    } else if (type === "Selection") {
+      entry.cost = optionalCost(cost ?? "");
+    }
+    return saveCompendium(data => {
+      const tab = data.tabs.find(page => page.id === tabId);
+      if (tab?.type !== "classes" || !tab.classPageStructure?.groups?.some(group => group.classes.includes(classId))) {
+        throw new TypeError("Choose a class from the Compendium.");
+      }
+      const collections = data.collections ??= [];
+      if (tab.collectionId === undefined) {
+        tab.collectionId = `collection-${randomUUID()}`;
+        collections.push({ id: tab.collectionId, entries: [] });
+      }
+      const collection = collections.find(item => item.id === tab.collectionId);
+      if (!collection) return null;
+      collection.entries.push(entry);
+      return { configuration: data, entryId: entry.id };
+    });
+  }
+
   function deleteCompendiumAbility(reference) {
     return saveCompendium(data => {
       const source = createCompendium(data).resolveEntry(reference);
@@ -97,5 +134,5 @@ export function createCompendiumStore(compendiumFile, { loadSeed, getSeedVersion
   }
 
   return { readCompendium, getCompendiumVersion, saveCompendiumEntry, saveCompendiumNavigation,
-    deleteCompendiumAbility, saveCompendiumTypography };
+    addCompendiumAbility, deleteCompendiumAbility, saveCompendiumTypography };
 }

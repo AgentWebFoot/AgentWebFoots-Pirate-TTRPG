@@ -5,15 +5,16 @@ import { mountCampaignBoard } from "./campaign-board.js";
 import { mountShipBuilder, shipPage } from "./ships.js";
 import { characterSlotPattern } from "./pirate/character-files.js";
 import { migrateLocalExpansions } from "./pirate/expansion-saves.js";
+import { mountPirateSettings } from "./pirate-settings.js";
 
-const api = "/games/PirateV2/api";
-const hub = "/games/PirateV2/index.html";
-const characterPage = "/games/PirateV2/characters.html";
-const compendiumPage = "/games/PirateV2/compendium.html";
+const api = "/pirate-system/api";
+const hub = "/games/PirateSystem/index.html";
+const characterPage = "/games/PirateSystem/characters.html";
+const compendiumPage = "/games/PirateSystem/compendium.html";
 const tools = {
   [characterPage]: ["Character Sheet", "PirateCharacterSheet.html"],
-  "/games/PirateV2/npcs.html": ["NPC Builder", "PirateNpcBuilder.html"],
-  "/games/PirateV2/expansions.html": ["Expansions", "PirateHomebrewBuilder.html"],
+  "/games/PirateSystem/npcs.html": ["NPC Builder", "PirateNpcBuilder.html"],
+  "/games/PirateSystem/expansions.html": ["Expansions", "PirateHomebrewBuilder.html"],
 };
 const path = location.pathname;
 const params = new URLSearchParams(location.search);
@@ -21,13 +22,13 @@ const invite = new URLSearchParams(location.hash.slice(1)).get("invite");
 const container = document.querySelector("#compendium-preview");
 const back = document.querySelector(".pirate-back");
 
-async function request(path, { body, file, signal, raw, headers: extraHeaders, method = file || body !== undefined ? "POST" : "GET" } = {}) {
+async function request(path, { body, file, signal, raw, headers: extraHeaders, method = file || body !== undefined ? "POST" : "GET" } = {}, base = api) {
   const headers = new Headers(extraHeaders);
   if (file) {
     headers.set("Content-Type", file.type);
     headers.set("X-Compendium-Filename", encodeURIComponent(file.name));
   } else if (body !== undefined) headers.set("Content-Type", "application/json");
-  const response = await fetch(api + path, {
+  const response = await fetch(base + path, {
     headers, method, credentials: "same-origin", body: file ?? JSON.stringify(body), signal,
   });
   if (raw && response.ok) return response;
@@ -37,6 +38,9 @@ async function request(path, { body, file, signal, raw, headers: extraHeaders, m
     error.status = response.status;
     throw error;
   }
+  if (payload === null) {
+    throw new Error("Pirate services are unavailable. Please try again later.");
+  }
   return payload;
 }
 
@@ -45,6 +49,7 @@ function writerFor(account) {
   const change = (operation, body, signal) => request("/writer/" + operation, { body, signal });
   return {
     saveEntry: body => change("entry", body),
+    addAbility: body => change("ability/add", body),
     deleteAbility: reference => change("ability/delete", { reference }),
     changeNavigation: body => change("navigation", body),
     saveTypography: body => change("typography", body),
@@ -75,12 +80,15 @@ async function migrateLocalSaves(account, migrate) {
 }
 
 async function start() {
-  back.href = hub;
-  back.hidden = path === hub || path === "/games/PirateV2/";
-  if (back.hidden) {
-    container.replaceChildren(document.querySelector("#pirate-home").content.cloneNode(true));
+  if (path === hub || path === "/games/PirateSystem/") {
+    const account = await request("/account").catch(() => null);
+    if (account?.canManageRoles) {
+      mountPirateSettings(container, account, (action, body) => request(`/${action}`, { body }, "/pirate-system/roles"));
+    }
     return;
   }
+  back.href = hub;
+  back.hidden = false;
   const id = params.get("id");
   const campaign = params.get("campaign");
   const character = params.get("sheet");
@@ -99,12 +107,11 @@ async function start() {
     }
     throw error;
   });
-  container.replaceChildren();
   if (path === compendiumPage) {
     const { configuration } = await request("/compendium");
     container.classList.add("compendium-page");
     mountPirateCompendium(container, configuration, {
-      routing: true, stylesheets: ["/games/PirateV2/compendium-theme.css"],
+      routing: true, stylesheets: ["/games/PirateSystem/compendium-theme.css"],
       projectId: `${configuration.id ?? "pirate-ttrpg"}:v2:${account.key}`,
       imageBaseUrl: `${api}/images/`,
       writer: writerFor(account),
@@ -131,7 +138,7 @@ async function start() {
       query.set("slot", slot);
       if (params.get("storage") === "local") query.set("storage", "local");
     }
-    openTool(`Pirate ${title}`, `/games/PirateV2/pirate/${file}?${query}`);
+    openTool(`Pirate ${title}`, `/games/PirateSystem/pirate/${file}?${query}`);
   }
 }
 
@@ -144,7 +151,8 @@ start().catch(error => {
   container.replaceChildren(notice);
   if (error.status === 401) {
     const link = document.createElement("a");
-    link.href = "/login";
+    const returnTo = location.pathname + location.search + location.hash;
+    link.href = "/login#" + new URLSearchParams({ pirateReturn: returnTo });
     link.textContent = "Sign in";
     notice.append(" ", link);
   }

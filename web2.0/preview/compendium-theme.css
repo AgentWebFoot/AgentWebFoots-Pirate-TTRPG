@@ -20,6 +20,7 @@ article,
 table,
 #search-results,
 #writer-dialog,
+#class-ability-dialog,
 #navigation-dialog,
 #style-guide,
 .spellcheck-menu {
@@ -72,7 +73,7 @@ nav,
 .inline-reference, .favorite-star { color: var(--compendium-gold); }
 .favorite-star[aria-pressed="true"] { color: var(--compendium-selected-ink); }
 
-:is(#writer-dialog, #navigation-dialog, #style-guide)::backdrop {
+:is(#writer-dialog, #class-ability-dialog, #navigation-dialog, #style-guide)::backdrop {
   background: #130e09b3;
 }
 
@@ -89,10 +90,28 @@ nav,
 }
 
 #writer-status,
+#class-ability-status,
 #navigation-status,
 #style-guide-status {
   color: var(--compendium-error);
 }
+
+#class-ability-dialog {
+  box-sizing: border-box;
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 1rem;
+  border: 1px solid var(--compendium-border);
+  border-radius: 8px;
+}
+
+.class-ability-form p { margin: 0; }
+.class-ability-form label,
+.class-ability-fields { display: grid; gap: 0.5rem; min-width: 0; }
+.class-ability-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.class-ability-form fieldset { margin: 0; border: 1px solid var(--compendium-border); }
+.class-ability-form [hidden], #class-ability-status:empty { display: none; }
+.class-ability-form textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 
 .spellcheck-mirror mark { text-decoration-color: #f99a86; }
 
