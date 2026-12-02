@@ -253,15 +253,15 @@
           <span data-board-campaign></span>
         </div>
         <div class="board-scene-heading" data-board-scene-title hidden>
-          <h2 data-board-scene-name hidden></h2>
           <details class="board-scene-menu" data-scenes-menu hidden>
             <summary class="board-button" aria-label="Scenes"><span data-scene-menu-label>Scenes</span></summary>
             <div class="board-tools board-scene-dropdown">
               <div class="board-control-stack" data-current-scene-tools hidden>
                 <ul class="board-scene-list" aria-label="Saved scenes" data-scene-choices></ul>
-                <button type="button" class="board-button" data-activate-scene>Make Active</button>
+                <p class="board-hint board-scene-status" role="status" data-scene-drop-status></p>
+                <button type="button" class="board-button" data-activate-scene hidden>Make Active</button>
               </div>
-              <form class="board-control-stack" data-create-scene>
+              <form class="board-control-stack" data-create-scene hidden>
                 <label>New scene <input name="name" maxlength="80" required autocomplete="off"></label>
                 <button class="board-button">Create Scene</button>
               </form>
@@ -274,6 +274,21 @@
           <button type="button" class="board-button" data-toggle-panel aria-controls="board-panel" aria-expanded="true">Hide Panel</button>
         </div>
       </header>
+      <dialog class="board-scene-settings" data-scene-settings aria-labelledby="board-scene-settings-title">
+        <form class="board-tools board-control-stack">
+          <h2 id="board-scene-settings-title">Scene Settings</h2>
+          <label>Scene name <input name="name" maxlength="80" required autocomplete="off" autofocus></label>
+          <label class="board-check-label"><input name="playerAccess" type="checkbox"> Players can open this scene anytime</label>
+          <button class="board-button board-send" type="submit">Save Settings</button>
+          <label>Player <select name="playerId"></select></label>
+          <div class="board-scene-settings-actions">
+            <button class="board-button" type="button" data-assign-scene>Move Player Here</button>
+            <button class="board-button" type="button" data-reset-player-scene>Return Player to Campaign Scene</button>
+          </div>
+          <p role="status" data-scene-settings-status></p>
+          <button class="board-button" type="button" data-close-scene-settings>Close</button>
+        </form>
+      </dialog>
       <p class="character-error" role="alert" data-board-error></p>
       <div class="board-workspace">
         <div class="board-canvas">
@@ -319,8 +334,27 @@
                 </div>
               </div>
             </div>
-            <label class="board-zoom">Zoom <input type="range" min="10" max="250" step="10" value="100" aria-label="Board zoom"><span data-board-zoom>100%</span></label>
             <p class="board-measure-help" id="board-measure-instructions" data-measure-help hidden>Drag or click to measure. Q adds a waypoint. Esc cancels the current path.</p>
+          </div>
+          <div class="board-map-footer">
+            <div class="board-zoom" hidden>
+              <details data-zoom-presets>
+                <summary class="board-button">Zoom <span data-board-zoom>100%</span></summary>
+                <div class="board-zoom-options" role="group" aria-label="Zoom presets">
+                  <button type="button" class="board-button" data-zoom-percent="10" aria-pressed="false">10%</button>
+                  <button type="button" class="board-button" data-zoom-percent="25" aria-pressed="false">25%</button>
+                  <button type="button" class="board-button" data-zoom-percent="50" aria-pressed="false">50%</button>
+                  <button type="button" class="board-button" data-zoom-percent="75" aria-pressed="false">75%</button>
+                  <button type="button" class="board-button" data-zoom-percent="100" aria-pressed="true">100%</button>
+                  <button type="button" class="board-button" data-zoom-percent="125" aria-pressed="false">125%</button>
+                  <button type="button" class="board-button" data-zoom-percent="150" aria-pressed="false">150%</button>
+                  <button type="button" class="board-button" data-zoom-percent="200" aria-pressed="false">200%</button>
+                  <button type="button" class="board-button" data-zoom-percent="250" aria-pressed="false">250%</button>
+                </div>
+              </details>
+              <input type="range" min="10" max="250" step="5" value="100" aria-label="Board zoom">
+            </div>
+            <ul class="board-active-accounts" data-board-active-accounts aria-label="Active accounts on the campaign board" role="list" tabindex="0" hidden></ul>
           </div>
           <div class="board-layer-dock">
             <div class="board-toolbar">
@@ -331,11 +365,36 @@
                 <button type="button" class="board-button" data-layer="tokens" aria-pressed="true" disabled>Tokens</button>
                 <button type="button" class="board-button" data-layer="map" aria-controls="board-layer-tools" aria-expanded="false" disabled>Map</button>
               </div>
-              <button type="button" class="board-button" data-select-tool aria-pressed="true" disabled>Select</button>
-              <button type="button" class="board-button" data-pan-tool aria-pressed="false" disabled>Pan</button>
-              <button type="button" class="board-button board-measure-toggle" data-measure-toggle aria-expanded="false" aria-controls="board-measure-options" disabled>Measure</button>
-              <button type="button" class="board-button board-dice-toggle" data-dice-toggle aria-expanded="false" aria-controls="board-dice-tools" disabled>Dice</button>
-              <button type="button" class="board-button board-drawing-toggle" data-drawing-toggle aria-expanded="false" aria-controls="board-drawing-tools" disabled>Draw</button>
+              <button type="button" class="board-button board-tool-icon" data-select-tool aria-label="Select" aria-pressed="true" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M5 3l14 10-6 1.5L10 20 5 3z"/>
+                </svg>
+              </button>
+              <button type="button" class="board-button board-tool-icon" data-pan-tool aria-label="Pan" aria-pressed="false" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-2a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1c-2.1 0-3.7-1-4.9-2.6l-3.4-4.5a1.6 1.6 0 0 1 2.4-2.1L8 14"/>
+                </svg>
+              </button>
+              <button type="button" class="board-button board-tool-icon board-measure-toggle" data-measure-toggle aria-label="Measure" aria-expanded="false" aria-controls="board-measure-options" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M3 16 16 3l5 5L8 21zM7 12l2 2m2-6 2 2m2-6 2 2"/>
+                </svg>
+              </button>
+              <button type="button" class="board-button board-tool-icon board-dice-toggle" data-dice-toggle aria-label="Dice" aria-expanded="false" aria-controls="board-dice-tools" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <rect x="3" y="3" width="18" height="18" rx="4"/>
+                  <g fill="currentColor" stroke="none">
+                    <circle cx="7.5" cy="7.5" r="1.4"/><circle cx="16.5" cy="7.5" r="1.4"/>
+                    <circle cx="12" cy="12" r="1.4"/>
+                    <circle cx="7.5" cy="16.5" r="1.4"/><circle cx="16.5" cy="16.5" r="1.4"/>
+                  </g>
+                </svg>
+              </button>
+              <button type="button" class="board-button board-tool-icon board-drawing-toggle" data-drawing-toggle aria-label="Draw" aria-expanded="false" aria-controls="board-drawing-tools" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="m4 20 1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19zM14 6l4 4"/>
+                </svg>
+              </button>
               <button type="button" class="board-button" data-door-tool aria-expanded="false" aria-controls="board-drawing-tools" hidden disabled>Door</button>
               <button type="button" class="board-button" data-place-light-tool aria-pressed="false" hidden disabled>Place Light</button>
             </div>
@@ -365,7 +424,7 @@
                 </select>
               </label>
               <div class="board-grid-size-fields" data-drawing-color-controls>
-                <label>Color <input type="color" name="color" value="#8af0e8"></label>
+                <label>Color <input type="color" name="color" value="#73471f"></label>
                 <label data-drawing-stroke>Stroke width <input type="range" name="width" min="2" max="20" value="5"></label>
                 <label data-drawing-font hidden>Text size <input type="number" name="fontSize" min="12" max="80" value="28" disabled required></label>
               </div>
@@ -601,6 +660,15 @@
                   <button type="submit" class="board-button">Save Indicators</button>
                 </fieldset>
               </form>
+              <fieldset class="board-control-stack board-token-permissions" data-token-defaults data-gm-token-setting hidden>
+                <legend>Future tokens</legend>
+                <p class="board-hint">Use this token’s saved movement, vision, light, and indicator settings when placing new tokens from this sheet.</p>
+                <div class="board-turn-edit-actions">
+                  <button type="button" class="board-button" data-save-token-defaults>Save for future tokens</button>
+                  <button type="button" class="board-button" data-clear-token-defaults hidden>Clear defaults</button>
+                </div>
+                <p class="board-hint" data-token-defaults-status role="status"></p>
+              </fieldset>
             </template>
           </div>
           <div class="board-piece-menu" role="menu" aria-label="Board piece actions" hidden>

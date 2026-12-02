@@ -466,6 +466,113 @@ test("the campaign roster shares nested folders and manual order across views", 
   assert.equal(updated.sheets[0].folderId, grandchild.id);
 });
 
+test("board presence lists connected campaign accounts once and removes them on disconnect", async t => {
+  const { request, fetchAs } = await fixture(t);
+  const { id } = await request(seaMaster, campaigns, { body: { name: "Board Presence" }, status: 201 });
+  const campaign = campaigns + "/" + id;
+  const { invite } = await request(seaMaster, campaign);
+  for (const account of [player, visitor]) await request(account, invites + "/join", { body: { token: invite.token } });
+  const board = campaign + "/board";
+  const controllers = [];
+  function connect(account) {
+    const controller = new AbortController();
+    controllers.push(controller);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
+    const stream = campaignBoardEvents((path, options) => fetchAs(account, path, { signal: options.signal }), board, signal);
+    return { disconnect: () => controller.abort(), next: async () => (await stream.next()).value };
+  }
+  try {
+    assert.deepEqual((await request(visitor, board)).activeAccounts, []);
+    const gm = connect(seaMaster);
+    const gmAccount = { name: seaMaster.username, isSeaMaster: true };
+    const gmIdentity = { ...gmAccount, id: seaMaster.username.toLowerCase() };
+    assert.deepEqual((await gm.next()).activeAccounts, [gmIdentity]);
+    const first = connect(player);
+    const joined = [gmAccount, { name: player.username, isSeaMaster: false }];
+    assert.deepEqual((await first.next()).activeAccounts, joined);
+    assert.deepEqual(await gm.next(), { activeAccounts: [gmIdentity, { ...joined[1], id: player.username.toLowerCase() }] });
+    const second = connect(player);
+    assert.deepEqual((await second.next()).activeAccounts, joined);
+    first.disconnect();
+    assert.deepEqual((await request(visitor, board)).activeAccounts, joined);
+    second.disconnect();
+    assert.deepEqual(await gm.next(), { activeAccounts: [gmIdentity] });
+  } finally {
+    controllers.forEach(controller => controller.abort());
+  }
+});
+
+test("players can open shared scenes and the Sea Master can move individual players to private scenes", async t => {
+  const { request, stop, start } = await fixture(t);
+  const { id } = await request(seaMaster, campaigns, { body: { name: "Split Party" }, status: 201 });
+  const campaign = campaigns + "/" + id;
+  const { invite } = await request(seaMaster, campaign);
+  for (const account of [player, visitor]) await request(account, invites + "/join", { body: { token: invite.token } });
+  const board = campaign + "/board";
+  const create = async name => (await request(seaMaster, board + "/scenes", { body: { name }, status: 201 })).id;
+  const harbor = await create("Harbor");
+  const world = await create("World Map");
+  const cabin = await create("Cabin");
+  const access = (account, sceneId, playerAccess, status = 200) => request(account, board + "/scenes/" + sceneId + "/access", { body: { playerAccess }, status });
+  const activate = sceneId => request(seaMaster, board + "/scenes/" + sceneId + "/activate", { body: {} });
+  const view = (account, sceneId, status = 200) => request(account, board + "/scene-view", { body: { sceneId }, status });
+  const assign = (account, playerId, sceneId, status = 200) => request(account, board + "/player-scene", { body: { playerId, sceneId }, status });
+  const state = account => request(account, board);
+  const playerId = player.username.toLowerCase();
+  await activate(harbor);
+  await access(player, world, true, 404);
+  await view(player, world, 404);
+  await access(seaMaster, world, true);
+  const original = await state(player);
+  assert.deepEqual(original.sceneOptions.map(scene => scene.id), [harbor, world]);
+  assert.deepEqual(original.scenes.map(scene => scene.id), [harbor]);
+  await view(player, world);
+  const worldView = await state(player);
+  assert.equal(worldView.activeSceneId, world);
+  assert.equal((await state(visitor)).activeSceneId, harbor);
+  const rename = (account, name, status = 200) => request(account, board + "/scenes/" + world + "/access", {
+    body: { name, playerAccess: true }, status,
+  });
+  await rename(player, "Private Map", 403);
+  await rename(seaMaster, "   ", 400);
+  await rename(seaMaster, "x".repeat(81), 400);
+  assert.deepEqual(await rename(seaMaster, "  Chart of the Seas  "), { name: "Chart of the Seas", playerAccess: true });
+  const renamed = await state(player);
+  assert.equal(renamed.scenes[0].name, "Chart of the Seas");
+  assert.equal(renamed.activeRevision, worldView.activeRevision);
+  assert.equal((await state(visitor)).sceneOptions.find(scene => scene.id === world).name, "Chart of the Seas");
+  const ping = (sceneId, activeRevision, status) => request(player, board + "/scenes/" + sceneId + "/ping", {
+    body: { x: 0.5, y: 0.5, activeRevision }, status,
+  });
+  await ping(harbor, original.activeRevision, 404);
+  await ping(world, original.activeRevision, 409);
+  await ping(world, worldView.activeRevision, 201);
+  await assign(player, playerId, cabin, 403);
+  await assign(seaMaster, playerId, cabin);
+  assert.equal((await state(player)).activeSceneId, cabin);
+  assert.deepEqual((await state(visitor)).sceneOptions.map(scene => scene.id), [harbor, world]);
+  await view(visitor, cabin, 404);
+  await view(player, world);
+  await view(player, cabin);
+  await view(player, world);
+  await access(seaMaster, world, false);
+  assert.equal((await state(player)).activeSceneId, cabin);
+  await stop();
+  await start();
+  assert.equal((await state(player)).activeSceneId, cabin);
+  await activate(world);
+  assert.equal((await state(player)).activeSceneId, cabin);
+  assert.equal((await state(visitor)).activeSceneId, world);
+  assert.deepEqual(await assign(seaMaster, playerId, world), { assignedSceneId: null });
+  const returned = await state(player);
+  assert.equal(returned.activeSceneId, world);
+  assert.equal(returned.assignedSceneId, null);
+  assert.deepEqual(returned.sceneOptions.map(scene => scene.id), [world]);
+  assert.equal(returned.scenes[0].name, "Chart of the Seas");
+  await activate(harbor);
+  assert.equal((await state(player)).activeSceneId, harbor);
+});
+
 test("board scenes, private maps, and authorized drops stream to campaign members", { timeout: 15_000 }, async t => {
   const { request, fetchAs, stop, start } = await fixture(t);
   const { id } = await request(seaMaster, campaigns, { body: { name: "Board Fleet" }, status: 201 });
@@ -708,18 +815,27 @@ test("whispers are plain text delivered only to the Sea Master in live chat", as
   const events = [seaMaster, player, visitor].map(account => campaignBoardEvents(
     (path, options) => fetchAs(account, path, { signal: options.signal }), board, signal,
   ));
+  async function nextChat(stream) {
+    let event;
+    do {
+      const next = await stream.next();
+      assert.equal(next.done, false);
+      event = next.value;
+    } while (!event.chat);
+    return event.chat;
+  }
   try {
     await Promise.all(events.map(stream => stream.next()));
     const receipt = await request(player, board + "/chat", { body: { text: " /W 2d20 - 1d6\nStay quiet." }, status: 201 });
     assert.deepEqual(receipt, { whisper: true });
-    const { value: { chat: [whisper] } } = await events[0].next();
+    const [whisper] = await nextChat(events[0]);
     assert.equal(whisper.sender, player.username);
     assert.equal(whisper.type, "message");
     assert.equal(whisper.audience, "secret");
     assert.equal(whisper.text, "2d20 - 1d6\nStay quiet.");
     await request(visitor, board + "/chat", { body: { text: "/weather report" }, status: 201 });
     for (const stream of events.slice(1)) {
-      const { value: { chat } } = await stream.next();
+      const chat = await nextChat(stream);
       assert.deepEqual(chat.map(message => message.text), ["/weather report"]);
     }
     assert.deepEqual((await request(player, board)).chat.map(message => message.text), ["/weather report"]);
@@ -1282,11 +1398,19 @@ test("chat damage applies to a chosen character or NPC token and preserves priva
   const target = tokenId => ({ sceneId, tokenId, activeRevision });
   await request(visitor, apply, { body: target(characterToken), status: 404 });
   await request(player, apply, { body: target(npcToken), status: 403 });
+  await request(seaMaster, scene + "/tokens/" + npcToken + "/control", {
+    body: { playerId: player.username.toLowerCase(), canMove: true },
+  });
+  const { scenes: [{ tokens: playerTokens }] } = await request(player, board);
+  assert.deepEqual(playerTokens.find(token => token.id === npcToken).damageTarget, { health: 9, endurance: 2 });
+  assert.equal(playerTokens.find(token => token.id === npcToken).link, undefined);
+  assert.equal(playerTokens.find(token => token.id === otherNpc).damageTarget, undefined);
+  await request(player, apply, { body: target(otherNpc), status: 403 });
   await request(player, apply, { body: { ...target(characterToken), activeRevision: "old" }, status: 409 });
   assert.deepEqual(await request(player, apply, { body: target(characterToken), status: 201 }), { healthLost: 7, enduranceLost: 3 });
   await request(seaMaster, apply, { body: target(characterToken), status: 409 });
   await request(seaMaster, apply, { body: { ...target(npcToken), defense: "brace", useShield: true }, status: 400 });
-  assert.deepEqual(await request(seaMaster, apply, {
+  assert.deepEqual(await request(player, apply, {
     body: { ...target(npcToken), defense: "brace" }, status: 201,
   }), { healthLost: 5, enduranceLost: 0 });
   const { character: saved } = await request(player, campaign + "/assignments/" + assignmentId);
@@ -1738,6 +1862,10 @@ test("board pings broadcast only to campaign members with access to the scene", 
     const playerEvent = await subscribe(player);
     assert.equal((await gmEvent()).activeSceneId, pier);
     assert.equal((await playerEvent()).activeSceneId, pier);
+    assert.deepEqual(await gmEvent(), { activeAccounts: [
+      { id: seaMaster.username.toLowerCase(), name: seaMaster.username, isSeaMaster: true },
+      { id: player.username.toLowerCase(), name: player.username, isSeaMaster: false },
+    ] });
     await send(player, pier, { ...point, activeRevision });
     assert.deepEqual(await gmEvent(), { ping: { sceneId: pier, ...point } });
     assert.deepEqual(await playerEvent(), { ping: { sceneId: pier, ...point } });
@@ -2401,6 +2529,19 @@ test("token indicators track sheet stats and support independent token overrides
   assert.deepEqual(await adjust(player, first, 2, "8"), { value: 8 });
   assert.deepEqual((await indicators(player, first))[2], { value: 8, max: 6, canAdjust: true });
 
+  await setVisitorAccess("none");
+  const controlPath = scenePath(pier) + "/tokens/" + second + "/control";
+  const playerId = visitor.username.toLowerCase();
+  await request(seaMaster, controlPath, { body: { playerId, canMove: true } });
+  assert.equal((await indicators(visitor, second))[0].canAdjust, true);
+  assert.equal(await indicators(visitor, first), undefined);
+  await adjust(visitor, first, 0, "-1", 403);
+  await adjust(visitor, second, 0, "-1");
+  assert.equal((await request(player, sheetPath)).character.health, 14);
+  await request(seaMaster, controlPath, { body: { playerId, canMove: false } });
+  assert.equal(await indicators(visitor, second), undefined);
+  await adjust(visitor, second, 0, "-1", 403);
+
   const { npcs: [npc] } = await request(seaMaster, campaign + "/npcs", {
     body: { npcIds: ["bartholomew"] }, status: 201,
   });
@@ -2428,6 +2569,82 @@ test("token indicators track sheet stats and support independent token overrides
   assert.equal((await readings(visitor, npcFirst))[0], initialHealth - 5);
   assert.equal((await indicators(seaMaster, npcFirst))[0].max, initialHealth);
   assert.equal((await readings(seaMaster, npcSecond))[0], initialHealth);
+});
+
+test("Sea Master token defaults follow the linked sheet into future placements", async t => {
+  const { request, stop, start } = await fixture(t);
+  const { id } = await request(seaMaster, campaigns, { body: { name: "Token Defaults" }, status: 201 });
+  const campaign = campaigns + "/" + id;
+  const { invite } = await request(seaMaster, campaign);
+  for (const account of [player, visitor]) await request(account, invites + "/join", { body: { token: invite.token } });
+  await request(player, saves, { body: { character: { name: "Avery", health: 11 } }, status: 201 });
+  const { characters: [character] } = await request(player, campaign + "/characters");
+  const assignment = await request(player, campaign + "/assignments", {
+    body: { characterId: character.id }, status: 201,
+  });
+  const { npcs: [npc] } = await request(seaMaster, campaign + "/npcs", {
+    body: { npcIds: ["bartholomew"] }, status: 201,
+  });
+  const board = campaign + "/board";
+  const { id: pier } = await request(seaMaster, board + "/scenes", { body: { name: "Pier" }, status: 201 });
+  const { id: cove } = await request(seaMaster, board + "/scenes", { body: { name: "Cove" }, status: 201 });
+  const pierTokens = `${board}/scenes/${pier}/tokens`;
+  const coveTokens = `${board}/scenes/${cove}/tokens`;
+  const link = { type: "character", id: assignment.id };
+  const place = async (path, account = seaMaster, options = {}) => (await request(account, path, {
+    body: { x: 0.4, y: 0.5, link, ...options }, status: 201,
+  })).id;
+  const read = async (id, account = seaMaster) => (await request(account, board)).scenes
+    .flatMap(scene => scene.tokens).find(token => token.id === id);
+  const source = await place(pierTokens);
+  const existing = await place(pierTokens);
+  const sourcePath = pierTokens + "/" + source;
+  const playerId = visitor.username.toLowerCase();
+  await request(seaMaster, sourcePath + "/control", { body: { playerId, canMove: true } });
+  await request(seaMaster, sourcePath + "/vision", { body: { playerId, canSee: true } });
+  await request(seaMaster, sourcePath + "/vision-ranges", { body: { normal: 30, night: 10 } });
+  await request(seaMaster, sourcePath + "/light", { body: { radius: 15, fade: 35 } });
+  await request(seaMaster, sourcePath + "/indicators", {
+    body: { scope: "token", indicators: [{ stat: "health", value: 3, max: 18 }, null, { value: 2, max: 6 }, "inherit"] },
+  });
+  const defaultsPath = sourcePath + "/defaults";
+  await request(seaMaster, `${board}/scenes/${pier}/activate`, { body: {} });
+  await request(player, defaultsPath, { body: {}, status: 403 });
+  await request(seaMaster, defaultsPath, { body: {} });
+  assert.equal((await read(source)).hasTokenDefaults, true);
+  assert.deepEqual((await read(existing)).controllers, []);
+  assert.equal((await read(existing)).lightRadius, 0);
+  await request(seaMaster, sourcePath + "/light", { body: { radius: 2 } });
+
+  await stop();
+  await start();
+  await request(seaMaster, `${board}/scenes/${cove}/activate`, { body: {} });
+  const { activeRevision } = await request(player, board);
+  const future = await place(coveTokens, player, { activeRevision });
+  const placed = await read(future);
+  assert.deepEqual(placed.controllers, [playerId]);
+  assert.deepEqual(placed.visionPlayers, [player.username.toLowerCase(), playerId]);
+  assert.deepEqual(placed.vision, { normal: 30, night: 10 });
+  assert.deepEqual([placed.lightRadius, placed.lightFade], [15, 35]);
+  assert.deepEqual(placed.tokenIndicators, [{ stat: "health", max: 18 }, null, { value: 2, max: 6 }, "inherit"]);
+  assert.equal(placed.indicators[0].value, 11);
+  const visitorView = await read(future, visitor);
+  assert.equal(visitorView.canMove, true);
+  assert.equal(visitorView.canSeeFrom, true);
+  assert.equal(visitorView.hasTokenDefaults, undefined);
+
+  const npcToken = await place(coveTokens, seaMaster, { link: { type: "npc", id: npc.id } });
+  assert.equal((await read(npcToken)).lightRadius, 0);
+  await request(seaMaster, campaign + "/members/player-" + encodeURIComponent(playerId), { method: "DELETE" });
+  await request(visitor, invites + "/join", { body: { token: invite.token } });
+  const afterRejoin = await read(await place(coveTokens));
+  assert.deepEqual(afterRejoin.controllers, []);
+  assert.deepEqual(afterRejoin.visionPlayers, [player.username.toLowerCase()]);
+  await request(seaMaster, defaultsPath, { method: "DELETE" });
+  const afterClear = await read(await place(coveTokens));
+  assert.equal(afterClear.hasTokenDefaults, false);
+  assert.equal(afterClear.lightRadius, 0);
+  assert.equal((await read(future)).lightRadius, 15);
 });
 
 test("drawing moves snap the entire mark and keep it inside the scene", () => {
@@ -3100,7 +3317,7 @@ test("scene colors are saved separately for each map and visible to players", as
   await start();
   assert.deepEqual((await request(player, board)).scenes[0].colors, saved);
   assert.deepEqual((await request(seaMaster, board)).scenes.find(scene => scene.id === deck).colors,
-    { background: "#314043", grid: "#f5e8c9" });
+    { background: "#bc9e76", grid: "#806341" });
 });
 
 test("snap to grid is scene-specific and applies to saved moves and image widths", async t => {

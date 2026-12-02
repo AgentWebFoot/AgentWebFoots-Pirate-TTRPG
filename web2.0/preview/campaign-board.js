@@ -21,6 +21,7 @@ const chatTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "
 const mapResource = "map-images";
 const drawingResource = "drawings";
 const rosterDragType = "application/x-pirate-sheet";
+const playerSceneDragType = "application/x-pirate-player-scene";
 const libraryImageDragType = "application/x-pirate-board-image";
 
 function place(element, { x, y }) {
@@ -120,6 +121,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
   const campaignPath = `/pirate-campaigns/campaigns/${id}`;
   const endpoint = campaignPath + "/board";
   const connection = find("[data-board-connection]");
+  const activeAccounts = find("[data-board-active-accounts]");
   const error = find("[data-board-error]");
   const sidebar = find(".board-sidebar");
   const sidebarTabs = [...sidebar.querySelectorAll('[role="tab"]')];
@@ -149,6 +151,12 @@ export function mountCampaignBoard(container, { request, id, role }) {
   const sceneMenu = find("[data-scenes-menu]");
   const sceneSummary = sceneMenu.querySelector("summary");
   const sceneChoices = find("[data-scene-choices]");
+  const sceneSettings = find("[data-scene-settings]");
+  const sceneSettingsForm = sceneSettings.querySelector("form");
+  const sceneSettingsStatus = find("[data-scene-settings-status]");
+  const assignScene = find("[data-assign-scene]");
+  const resetPlayerScene = find("[data-reset-player-scene]");
+  let editingSceneId;
   const layersTools = find("#board-layer-tools");
   const lightingTools = find("[data-lighting-tools]");
   const lightingEnabled = find("[data-lighting-enabled]");
@@ -181,7 +189,12 @@ export function mountCampaignBoard(container, { request, id, role }) {
   const selectTool = find("[data-select-tool]");
   const panTool = find("[data-pan-tool]");
   let panMode = false;
-  const zoomInput = find(".board-zoom input");
+  const zoomControl = find(".board-zoom");
+  const zoomInput = zoomControl.querySelector("input");
+  const zoomPresets = find("[data-zoom-presets]");
+  const zoomSummary = zoomPresets.querySelector("summary");
+  const zoomLabel = find("[data-board-zoom]");
+  const zoomButtons = zoomPresets.querySelectorAll("[data-zoom-percent]");
   const image = find(".board-background");
   const layer = find(".board-token-layer");
   const ownedLayer = find(".board-owned-token-layer");
@@ -731,9 +744,9 @@ export function mountCampaignBoard(container, { request, id, role }) {
     }));
   }
 
-  function renderTokenIndicators(node, indicators, selected) {
+  function renderTokenIndicators(node, indicators, selected, interactive) {
     const visible = indicators?.map(indicator => selected || indicator?.max ? indicator : null);
-    const key = JSON.stringify([selected, visible]);
+    const key = JSON.stringify([selected, interactive, visible]);
     if (node.indicatorKey === key) return;
     node.indicatorKey = key;
     if (!visible?.some(Boolean)) {
@@ -755,7 +768,19 @@ export function mountCampaignBoard(container, { request, id, role }) {
     circles.className = "board-indicator-circles";
     const bars = document.createElement("span");
     bars.className = "board-indicator-bars";
-    bars.setAttribute("aria-hidden", "true");
+    const createIndicator = (kind, index, text, label, editable) => {
+      const control = document.createElement(editable ? "button" : "span");
+      control.className = `board-indicator-${kind}`;
+      control.dataset.indicatorSlot = index;
+      control.textContent = text;
+      if (editable) {
+        control.type = "button";
+        control.dataset.indicatorControl = kind;
+        control.setAttribute("aria-label", label);
+        control.title = label;
+      } else control.setAttribute("aria-hidden", "true");
+      return control;
+    };
     const description = [];
     for (const [index, indicator] of visible.entries()) {
       if (!indicator) continue;
@@ -765,50 +790,43 @@ export function mountCampaignBoard(container, { request, id, role }) {
       const displayValue = Number.isFinite(value) && !Number.isInteger(value) ? formatDamageAmount(value) : value;
       const reading = max === undefined ? displayValue ?? "unavailable"
         : `${displayValue ?? "unavailable"} of ${max}${overMax ? ", over maximum" : ""}`;
+      const editable = interactive && canAdjust;
+      const label = `Edit ${name}, ${reading}`;
       if (selected) {
-        const badge = document.createElement(canAdjust ? "button" : "span");
-        badge.className = "board-indicator-badge";
+        const badge = createIndicator("badge", index, displayValue ?? "—", label, editable);
         badge.classList.toggle("is-over-max", overMax);
-        badge.dataset.indicatorSlot = index;
-        badge.textContent = displayValue ?? "—";
-        if (canAdjust) {
-          badge.type = "button";
-          badge.setAttribute("aria-label", `Edit ${name}, ${reading}`);
-          badge.title = `Edit ${name}, ${reading}`;
-        } else badge.setAttribute("aria-hidden", "true");
         circles.append(badge);
       }
       if (max !== undefined) {
-        const bar = document.createElement("span");
-        bar.className = "board-indicator-bar";
+        const bar = createIndicator("bar", index, `${value ?? "\u2014"}/${max}`, label, editable);
         bar.classList.toggle("is-over-max", overMax);
-        bar.dataset.indicatorSlot = index;
         bar.style.setProperty("--indicator-fill", `${clamp((value ?? 0) / max) * 100}%`);
-        bar.textContent = `${value ?? "\u2014"}/${max}`;
         bars.append(bar);
       }
       description.push(`${name} ${reading}`);
     }
-    const focusedSlot = node.indicators.contains(document.activeElement) ? document.activeElement.dataset.indicatorSlot : undefined;
+    const focused = node.indicators.contains(document.activeElement) ? document.activeElement : undefined;
     node.indicators.replaceChildren(...[circles, bars].filter(group => group.childElementCount));
-    if (focusedSlot !== undefined) circles.querySelector(`button[data-indicator-slot="${focusedSlot}"]`)?.focus();
+    if (focused?.dataset.indicatorControl) indicatorControl({
+      tokenId: node.button.dataset.piece, index: focused.dataset.indicatorSlot, kind: focused.dataset.indicatorControl,
+    })?.focus({ preventScroll: true });
     node.statDescription = description.join(", ");
   }
 
-  function indicatorBadge({ tokenId, index }) {
-    return pieceNodes.get(tokenId)?.indicators?.querySelector(`button[data-indicator-slot="${index}"]`);
+  function indicatorControl({ tokenId, index, kind }) {
+    return pieceNodes.get(tokenId)?.indicators?.querySelector(`[data-indicator-control="${kind}"][data-indicator-slot="${index}"]`);
   }
 
   function closeIndicatorValueEditor(restoreFocus = false) {
     const edit = indicatorEdit;
     indicatorEdit = undefined;
     indicatorValueEditor.hidden = true;
-    if (restoreFocus && edit) indicatorBadge(edit)?.focus();
+    if (restoreFocus && edit) indicatorControl(edit)?.focus();
   }
 
   function positionIndicatorValueEditor() {
     if (!indicatorEdit) return;
-    const anchor = indicatorBadge(indicatorEdit);
+    const anchor = indicatorControl(indicatorEdit);
     const scene = currentScene();
     const reading = findPiece(scene, indicatorEdit.tokenId, "tokens")?.indicators?.[indicatorEdit.index];
     if (!anchor || indicatorEdit.sceneId !== scene?.id || reading?.stat !== indicatorEdit.stat) {
@@ -826,14 +844,15 @@ export function mountCampaignBoard(container, { request, id, role }) {
   }
 
   stage.addEventListener("click", event => {
-    const badge = event.target.closest("button.board-indicator-badge");
-    if (!badge) return;
+    const control = event.target.closest("[data-indicator-control]");
+    if (!control) return;
     const scene = currentScene();
-    const tokenId = badge.closest("[data-indicator-piece]").dataset.indicatorPiece;
-    const index = Number(badge.dataset.indicatorSlot);
+    const tokenId = control.closest("[data-indicator-piece]").dataset.indicatorPiece;
+    const index = Number(control.dataset.indicatorSlot);
     const reading = findPiece(scene, tokenId, "tokens")?.indicators?.[index];
     if (!reading?.canAdjust) return;
-    indicatorEdit = { tokenId, index, stat: reading.stat, sceneId: scene.id, activeRevision: board.activeRevision };
+    indicatorEdit = { tokenId, index, kind: control.dataset.indicatorControl, stat: reading.stat, sceneId: scene.id,
+      activeRevision: board.activeRevision };
     indicatorValueLabel.textContent = indicatorLabels[reading.stat] ?? `Indicator ${index + 1}`;
     indicatorValueInput.value = reading.value === null ? "" : reading.value < 0 ? `=${reading.value}` : String(reading.value);
     indicatorValueError.textContent = "";
@@ -971,7 +990,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
         }
         node.label.textContent = piece.label;
         if (!isMap) {
-          renderTokenIndicators(node, piece.indicators, !targetLayer.inert && piece.id === selected);
+          renderTokenIndicators(node, piece.indicators, !targetLayer.inert && piece.id === selected, !targetLayer.inert);
           renderTokenConditions(node, piece.conditions);
         }
         button.setAttribute("aria-label", [
@@ -1139,7 +1158,8 @@ export function mountCampaignBoard(container, { request, id, role }) {
     const editor = tokenEditor;
     const scene = board?.scenes.find(scene => scene.id === editor.sceneId);
     const token = findPiece(scene, editor.tokenId, "tokens");
-    const editable = scene?.carriedTokens?.find(piece => piece.id === editor.tokenId);
+    const editable = scene?.carriedTokens?.find(piece => piece.id === editor.tokenId) ??
+      (board?.isSeaMaster ? token : undefined);
     if (!editable) {
       closeTokenEditor(editor, editor.panel.contains(document.activeElement));
       return;
@@ -1162,6 +1182,8 @@ export function mountCampaignBoard(container, { request, id, role }) {
     if (editor.input.value === editor.savedLabel) editor.input.value = savedLabel;
     editor.savedLabel = savedLabel;
     editor.input.placeholder = token.defaultLabel;
+    editor.defaults.hidden = !token.link;
+    editor.clearDefaults.hidden = !token.hasTokenDefaults;
     renderIndicatorEditor(editor, token);
     editor.visionForm.querySelector("[data-token-vision-unit]").textContent = unit;
     const visionKey = JSON.stringify(token.vision);
@@ -1253,6 +1275,22 @@ export function mountCampaignBoard(container, { request, id, role }) {
           body: { normal: normal.value === "" ? null : normal.valueAsNumber, night: night.valueAsNumber },
         }), event.submitter);
       });
+      editor.defaults = editor.content.querySelector("[data-token-defaults]");
+      const defaultsPath = piecePath(scene, token, "tokens") + "/defaults";
+      const status = editor.defaults.querySelector("[data-token-defaults-status]");
+      const saveDefaults = editor.defaults.querySelector("[data-save-token-defaults]");
+      editor.clearDefaults = editor.defaults.querySelector("[data-clear-token-defaults]");
+      saveDefaults.addEventListener("click", () => action(async () => {
+        status.textContent = "";
+        await request(defaultsPath, { body: {} });
+        status.textContent = "Defaults saved for future tokens.";
+      }, saveDefaults));
+      editor.clearDefaults.addEventListener("click", () => action(async () => {
+        status.textContent = "";
+        await request(defaultsPath, { method: "DELETE" });
+        status.textContent = "Defaults cleared.";
+        saveDefaults.focus();
+      }, editor.clearDefaults));
       setupIndicatorEditor(editor, scene.id, token.id);
       form.addEventListener("submit", event => {
         event.preventDefault();
@@ -1606,41 +1644,55 @@ export function mountCampaignBoard(container, { request, id, role }) {
 
   function renderScenes(scene) {
     const isSeaMaster = Boolean(board?.isSeaMaster);
-    const sceneName = find("[data-board-scene-name]");
-    find("[data-board-scene-title]").hidden = !isSeaMaster && !scene;
-    sceneName.hidden = isSeaMaster;
-    sceneName.textContent = scene?.name ?? "";
-    sceneMenu.hidden = !isSeaMaster;
-    find("[data-board-scene-state]").textContent = scene
-      ? (scene.id === board.activeSceneId ? "Active scene" : "Private preparation") : "";
-    if (!isSeaMaster) {
-      sceneMenu.open = false;
-      return;
-    }
+    const options = board?.sceneOptions ?? [];
+    const defaultId = board?.defaultSceneId;
+    const assignedId = board?.assignedSceneId;
+    const view = options.find(item => item.id === scene?.id);
+    const visible = isSeaMaster || options.length > 0;
+    find("[data-board-scene-title]").hidden = !visible;
+    sceneMenu.hidden = !visible;
+    if (!visible) sceneMenu.open = false;
+    find("[data-board-scene-state]").textContent = !view ? "" : view.id === defaultId ? "Active scene"
+      : view.id === assignedId ? "Assigned scene" : view.playerAccess ? "Open to players" : "Private preparation";
     find("[data-scene-menu-label]").textContent = scene?.name ?? "Scenes";
-    find("[data-current-scene-tools]").hidden = !board.scenes.length;
-    activate.disabled = !scene || scene.id === board.activeSceneId;
-    const signature = JSON.stringify([board.activeSceneId, board.scenes.map(({ id, name }) => [id, name])]);
+    find("[data-current-scene-tools]").hidden = !options.length;
+    find("[data-create-scene]").hidden = !isSeaMaster;
+    activate.hidden = !isSeaMaster;
+    activate.disabled = !scene || scene.id === defaultId;
+    const signature = JSON.stringify([isSeaMaster, defaultId, assignedId, options]);
     if (sceneChoices.dataset.scenes !== signature) {
-      sceneChoices.replaceChildren(...board.scenes.map(item => {
+      sceneChoices.replaceChildren(...options.map(item => {
         const row = document.createElement("li");
+        row.dataset.sceneDrop = item.id;
         const button = document.createElement("button");
         button.type = "button";
         button.className = "board-button";
         button.dataset.sceneId = item.id;
         button.textContent = item.name;
-        if (item.id === board.activeSceneId) {
+        const labels = [item.id === defaultId && "Active", item.id === assignedId && "Assigned",
+          item.playerAccess && "Open"].filter(Boolean);
+        if (labels.length) {
           const status = document.createElement("small");
-          status.textContent = "Active";
+          status.textContent = labels.join(" · ");
           button.append(status);
         }
         row.append(button);
+        if (isSeaMaster) {
+          const gear = document.createElement("button");
+          gear.type = "button";
+          gear.className = "board-button board-scene-gear";
+          gear.dataset.sceneSettingsId = item.id;
+          gear.textContent = "⚙";
+          gear.title = `Settings for ${item.name}`;
+          gear.setAttribute("aria-label", gear.title);
+          row.append(gear);
+        }
         return row;
       }));
       sceneChoices.dataset.scenes = signature;
     }
-    for (const button of sceneChoices.querySelectorAll("button")) {
-      if (button.dataset.sceneId === selectedSceneId) button.setAttribute("aria-current", "true");
+    for (const button of sceneChoices.querySelectorAll("[data-scene-id]")) {
+      if (button.dataset.sceneId === scene?.id) button.setAttribute("aria-current", "true");
       else button.removeAttribute("aria-current");
     }
   }
@@ -2301,6 +2353,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
       }
     }
     scenePanel.hidden = !scene;
+    zoomControl.hidden = !scene;
     empty.hidden = !board || Boolean(scene);
     empty.textContent = board?.isSeaMaster ? "Open Scenes to create your first scene." : "Waiting for the Sea Master to activate a scene.";
     renderScenes(scene);
@@ -2411,11 +2464,115 @@ export function mountCampaignBoard(container, { request, id, role }) {
     showSidebar(sidebar.hidden);
     render();
   });
+  function movePlayerToScene(playerId, sceneId) {
+    return request(endpoint + "/player-scene", { body: { playerId, sceneId } });
+  }
+  function openSceneSettings(id) {
+    const scene = board?.isSeaMaster && board.sceneOptions.find(item => item.id === id);
+    if (!scene || sceneSettings.open) return;
+    editingSceneId = id;
+    sceneSettingsForm.elements.name.value = scene.name;
+    sceneSettingsForm.elements.playerAccess.checked = scene.playerAccess;
+    const select = sceneSettingsForm.elements.playerId;
+    select.replaceChildren(new Option("Choose a player", ""), ...board.players.map(player => {
+      const current = board.sceneOptions.find(item => item.id === player.sceneId);
+      return new Option(current ? `${player.name} · ${current.name}` : player.name, player.id);
+    }));
+    assignScene.disabled = resetPlayerScene.disabled = true;
+    sceneSettingsStatus.textContent = "";
+    sceneSettings.showModal();
+  }
+  async function saveSceneSetting(control, save, message) {
+    if (control.disabled) return;
+    control.disabled = true;
+    sceneSettingsStatus.textContent = "";
+    try {
+      await save();
+      sceneSettingsStatus.textContent = message;
+    } catch (problem) {
+      sceneSettingsStatus.textContent = problem.message;
+    } finally {
+      control.disabled = false;
+    }
+  }
+  sceneSettingsForm.elements.playerId.addEventListener("change", event => {
+    assignScene.disabled = resetPlayerScene.disabled = !event.target.value;
+  });
+  find("[data-close-scene-settings]").addEventListener("click", () => sceneSettings.close());
+  sceneSettingsForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const { name, playerAccess } = sceneSettingsForm.elements;
+    const body = { name: name.value.trim(), playerAccess: playerAccess.checked };
+    saveSceneSetting(event.submitter, async () => {
+      const saved = await request(`${endpoint}/scenes/${editingSceneId}/access`, { body });
+      if (name.value.trim() === body.name) name.value = saved.name;
+    }, "Scene settings saved.");
+  });
+  assignScene.addEventListener("click", () => {
+    saveSceneSetting(assignScene, () => movePlayerToScene(sceneSettingsForm.elements.playerId.value, editingSceneId), "Player moved to this scene.");
+  });
+  resetPlayerScene.addEventListener("click", () => {
+    saveSceneSetting(resetPlayerScene, () => movePlayerToScene(sceneSettingsForm.elements.playerId.value, null), "Player returned to the campaign scene.");
+  });
   sceneChoices.addEventListener("click", event => {
+    const gear = event.target.closest("[data-scene-settings-id]");
+    if (gear) {
+      openSceneSettings(gear.dataset.sceneSettingsId);
+      return;
+    }
     const choice = event.target.closest("[data-scene-id]");
     if (!choice) return;
-    selectedSceneId = choice.dataset.sceneId;
-    render();
+    if (board?.isSeaMaster) {
+      selectedSceneId = choice.dataset.sceneId;
+      render();
+    } else {
+      action(async () => {
+        await request(endpoint + "/scene-view", { body: { sceneId: choice.dataset.sceneId } });
+        sceneMenu.open = false;
+        sceneSummary.focus({ preventScroll: true });
+      }, choice);
+    }
+  });
+  function clearSceneDrop() {
+    sceneChoices.querySelector("[data-scene-drop-active]")?.removeAttribute("data-scene-drop-active");
+  }
+  activeAccounts.addEventListener("dragstart", event => {
+    const account = event.target.closest("[data-drag-player-id]");
+    if (!board?.isSeaMaster || !account || !board.sceneOptions.length) return;
+    event.dataTransfer.setData(playerSceneDragType, account.dataset.dragPlayerId);
+    event.dataTransfer.effectAllowed = "move";
+    sceneMenu.open = true;
+  });
+  activeAccounts.addEventListener("dragend", clearSceneDrop);
+  sceneChoices.addEventListener("dragover", event => {
+    const target = event.target.closest("[data-scene-drop]");
+    if (!board?.isSeaMaster || !target || !event.dataTransfer.types.includes(playerSceneDragType)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (!target.hasAttribute("data-scene-drop-active")) clearSceneDrop();
+    target.setAttribute("data-scene-drop-active", "");
+  });
+  sceneChoices.addEventListener("dragleave", event => {
+    const active = sceneChoices.querySelector("[data-scene-drop-active]");
+    if (!active?.contains(event.relatedTarget)) clearSceneDrop();
+  });
+  sceneChoices.addEventListener("drop", event => {
+    const target = event.target.closest("[data-scene-drop]");
+    const playerId = event.dataTransfer.getData(playerSceneDragType);
+    if (!board?.isSeaMaster || !target || !playerId) return;
+    event.preventDefault();
+    clearSceneDrop();
+    const sceneId = target.dataset.sceneDrop;
+    const player = board.players.find(item => item.id === playerId);
+    const scene = board.sceneOptions.find(item => item.id === sceneId);
+    if (!player || !scene) return;
+    const status = find("[data-scene-drop-status]");
+    status.textContent = "";
+    action(async () => {
+      const { assignedSceneId } = await movePlayerToScene(playerId, sceneId);
+      status.textContent = assignedSceneId === null ? `${player.name} now follows the active scene.`
+        : `Moved ${player.name} to ${scene.name}.`;
+    });
   });
   sceneMenu.addEventListener("keydown", event => {
     if (event.key !== "Escape" || !sceneMenu.open) return;
@@ -2756,7 +2913,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
     const target = event.target;
     if (target !== document.body && !root.contains(target)) return;
     if (target instanceof HTMLElement && (target.isContentEditable ||
-      target.closest("input, textarea, select, dialog, .board-sheet-window, .board-indicator-badge, .board-indicator-value-editor"))) return;
+      target.closest("input, textarea, select, dialog, .board-sheet-window, [data-indicator-control], .board-indicator-value-editor, .board-active-accounts"))) return;
     const doorButton = target instanceof Element && target.closest("[data-board-door]");
     if (selectedLayer === "lighting") {
       const door = drawing.selectedDoor();
@@ -2774,14 +2931,31 @@ export function mountCampaignBoard(container, { request, id, role }) {
     event.preventDefault();
     removePiece(scene, piece, resource);
   }, { signal: stream.signal });
-  zoomInput.addEventListener("input", () => {
-    const percent = zoomInput.valueAsNumber;
+  function setZoom(percent) {
     const center = cameraCenter();
     stage.style.setProperty("--board-zoom", percent / 100);
     if (center) centerCamera(center);
-    find("[data-board-zoom]").textContent = `${percent}%`;
+    zoomInput.value = percent;
+    zoomLabel.textContent = `${percent}%`;
+    for (const button of zoomButtons) button.setAttribute("aria-pressed", String(Number(button.dataset.zoomPercent) === percent));
     positionIndicatorValueEditor();
+  }
+  zoomInput.addEventListener("input", () => setZoom(zoomInput.valueAsNumber));
+  for (const button of zoomButtons) button.addEventListener("click", () => {
+    setZoom(Number(button.dataset.zoomPercent));
+    zoomPresets.open = false;
+    zoomSummary.focus({ preventScroll: true });
   });
+  zoomPresets.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !zoomPresets.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    zoomPresets.open = false;
+    zoomSummary.focus({ preventScroll: true });
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!zoomPresets.contains(event.target)) zoomPresets.open = false;
+  }, { signal: stream.signal });
   function placeSheet(sheetId, x, y) {
     const scene = currentScene();
     const sheet = board?.sheets?.find(item => item.id === sheetId);
@@ -3257,7 +3431,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
 
   viewport.addEventListener("pointerdown", event => {
     if (event.button !== 0 || !event.isPrimary || pingHold || !canStartPing() || !stage.contains(event.target) ||
-      event.target.closest(".board-image-handle, .board-indicator-badge, [data-measure-controls], [data-board-inline-text], [data-scene-light-control], [data-board-door]")) return;
+      event.target.closest(".board-image-handle, [data-indicator-control], [data-measure-controls], [data-board-inline-text], [data-scene-light-control], [data-board-door]")) return;
     const scene = currentScene();
     const bounds = stage.getBoundingClientRect();
     if (!scene || !bounds.width || !bounds.height) return;
@@ -3285,7 +3459,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
 
   viewport.addEventListener("pointerdown", event => {
     if (event.button !== 0 || !event.isPrimary || drag || pan || transforming ||
-      event.target.closest("[data-piece], .board-image-handle, .board-indicator-badge, [data-measure-controls], [data-board-inline-text], [data-scene-light-control], [data-board-door]")) return;
+      event.target.closest("[data-piece], .board-image-handle, [data-indicator-control], [data-measure-controls], [data-board-inline-text], [data-scene-light-control], [data-board-door]")) return;
     pan = {
       pointerId: event.pointerId, x: event.clientX, y: event.clientY,
       left: viewport.scrollLeft, top: viewport.scrollTop,
@@ -3556,17 +3730,41 @@ export function mountCampaignBoard(container, { request, id, role }) {
 
   function unavailable() {
     board = undefined;
+    renderActiveAccounts([]);
     connection.textContent = "";
     connection.removeAttribute("data-live");
     error.textContent = "This campaign is unavailable to your account.";
     render();
   }
 
+  function renderActiveAccounts(accounts) {
+    activeAccounts.hidden = accounts.length === 0;
+    activeAccounts.replaceChildren(...accounts.map(({ id, name, isSeaMaster }) => {
+      const item = document.createElement("li");
+      if (id && !isSeaMaster) {
+        item.draggable = true;
+        item.dataset.dragPlayerId = id;
+        item.title = "Drag onto a scene to move this player";
+      }
+      const accountName = document.createElement("bdi");
+      accountName.textContent = name;
+      accountName.title = name;
+      item.append(accountName);
+      if (isSeaMaster) {
+        const role = document.createElement("abbr");
+        role.title = "Sea Master";
+        role.textContent = "SM";
+        item.append(role);
+      }
+      return item;
+    }));
+  }
+
   async function connect() {
     while (!stream.signal.aborted) {
       try {
         measurement.setShared([]);
-        for await (const snapshot of campaignBoardEvents(request, endpoint, stream.signal)) {
+        for await (const { activeAccounts: accounts, ...snapshot } of campaignBoardEvents(request, endpoint, stream.signal)) {
           if (snapshot.unavailable) {
             unavailable();
             return;
@@ -3578,6 +3776,10 @@ export function mountCampaignBoard(container, { request, id, role }) {
           if (snapshot.ping) {
             showPing(snapshot.ping);
             continue;
+          }
+          if (accounts) {
+            renderActiveAccounts(accounts);
+            if (!Object.hasOwn(snapshot, "activeSceneId")) continue;
           }
           board = snapshot;
           connection.textContent = "Live";
@@ -3592,6 +3794,7 @@ export function mountCampaignBoard(container, { request, id, role }) {
         }
       }
       if (!stream.signal.aborted) {
+        renderActiveAccounts([]);
         connection.textContent = "Reconnecting to board…";
         connection.removeAttribute("data-live");
         await new Promise(resolve => setTimeout(resolve, 1000));

@@ -1,6 +1,6 @@
 export const defaultGrid = { enabled: false, columns: 24, rows: 15, alignment: "center" };
 export const maxGridCells = 120;
-export const defaultSceneColors = { background: "#314043", grid: "#f5e8c9" };
+export const defaultSceneColors = { background: "#bc9e76", grid: "#806341" };
 export const defaultSceneScale = { distance: 5, unit: "ft" };
 export const maxMeasurementPoints = 256;
 export const measurementShapes = ["square", "circle"];

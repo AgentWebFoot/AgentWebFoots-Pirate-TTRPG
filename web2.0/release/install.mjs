@@ -40,7 +40,12 @@ const files = {
   vite: join(root, "vite.config.mjs"),
   nginx: join(root, "deploy", "nginx", "travelers-tavern.conf"),
 };
-const [server, app, projects, login, vite, nginx] = await Promise.all(Object.values(files).map(file => readFile(file, "utf8")));
+const [server, app, projects, login, nginx] = await Promise.all(
+  [files.server, files.app, files.projects, files.login, files.nginx].map(file => readFile(file, "utf8")));
+const vite = await inspect(files.vite) ? await readFile(files.vite, "utf8") : undefined;
+if (vite === undefined && !manifest.dependencies?.["react-scripts"] && !manifest.devDependencies?.["react-scripts"]) {
+  throw new Error("Expected a Vite config or a React Scripts website checkout.");
+}
 
 function replaceRequired(contents, before, after) {
   const index = contents.indexOf(before);
@@ -76,9 +81,14 @@ app.use(['/games/PirateV2', '/games/piratettrpg'], (req, res) => res.redirect(30
 
 `);
 
-let appEdit = replaceRequired(app, 'Navigate, Routes, Route }', 'Navigate, Routes, Route, useLocation }');
+const routerImport = /^import \{ [^\r\n]+ \} from 'react-router-dom';(?=\r?$)/m.exec(app)?.[0];
+if (!routerImport) throw new Error("Expected the website's router import.");
+let appEdit = /\buseLocation\b/.test(routerImport) ? app : replaceRequired(app, routerImport,
+  routerImport.replace(" }", ", useLocation }"));
 appEdit = appEdit.replace(/^import Pirate from '.+?';\r?\n/m, "");
-appEdit = insertBefore(appEdit, "export default function App", `const pirateRoot = '/games/PirateSystem';
+appEdit = insertBefore(appEdit, "export default function App", `import { useEffect as usePirateRedirectEffect } from 'react';
+
+const pirateRoot = '/games/PirateSystem';
 const legacyPirateRoots = ['/games/PirateV2', '/games/piratettrpg'];
 const pirateToolRoutes = {
   Pirate: 'index.html',
@@ -90,7 +100,7 @@ const pirateToolRoutes = {
 };
 
 function PirateRedirect({ destination }) {
-  useEffect(() => window.location.replace(destination), [destination]);
+  usePirateRedirectEffect(() => window.location.replace(destination), [destination]);
   return <a href={destination}>Open Pirate TTRPG</a>;
 }
 
@@ -101,16 +111,17 @@ function PirateLegacyRedirect() {
 }
 
 `);
-const legacyRoutes = /        <Route path="\/projects\/Pirate"[^\r\n]+(?:\r?\n        <Route path="\/projects\/Pirate(?:Compendium|CharacterSheet|NpcBuilder|Custom|CustomItem)"[^\r\n]+){5}/.exec(appEdit);
+const legacyRoutes = /^([ \t]+)<Route path="\/projects\/Pirate"[^\r\n]+(?:\r?\n\1<Route path="\/projects\/Pirate(?:Compendium|CharacterSheet|NpcBuilder|Custom|CustomItem)"[^\r\n]+){5}/m.exec(appEdit);
 if (!legacyRoutes) throw new Error("Expected the original Pirate project routes.");
-appEdit = replaceRequired(appEdit, legacyRoutes[0], `        {Object.entries(pirateToolRoutes).map(([name, page]) => (
+const redirectedRoutes = `        {Object.entries(pirateToolRoutes).map(([name, page]) => (
           <Route key={name} path={\`/projects/\${name}\`} element={<PirateRedirect destination={\`\${pirateRoot}/\${page}\`} />} />
         ))}
         {legacyPirateRoots.map(path => <Route key={path} path={\`\${path}/*\`} element={<PirateLegacyRedirect />} />)}
         <Route path="/projects/Pirate/legacy/compendium" element={<PirateCompendium />} />
         <Route path="/projects/Pirate/legacy/character" element={<PirateCharacterSheet />} />
         <Route path="/projects/Pirate/legacy/npc" element={<PirateNpcBuilder />} />
-        <Route path="/projects/Pirate/legacy/homebrew" element={<PirateCustom />} />`);
+        <Route path="/projects/Pirate/legacy/homebrew" element={<PirateCustom />} />`;
+appEdit = replaceRequired(appEdit, legacyRoutes[0], redirectedRoutes.replace(/^ {8}/gm, legacyRoutes[1]));
 
 let projectsEdit = replaceRequired(projects, "{ to: '/projects/Pirate', label: 'Pirate TTRPG' }",
   "{ to: '/games/PirateSystem/index.html', label: 'Pirate TTRPG', reloadDocument: true }");
@@ -120,15 +131,17 @@ projectsEdit = replaceRequired(projectsEdit, "<Link to={item.to} style={styles.l
 const loginAnchor = /        persistUser\(payload.user\);\r?\n        navigate\('\/'\);/.exec(login);
 if (!loginAnchor) throw new Error("Expected the sign-in redirect.");
 const loginEdit = replaceRequired(login, loginAnchor[0], `        persistUser(payload.user);
-        const pirateReturn = new URLSearchParams(location.hash.slice(1)).get('pirateReturn');
+        const pirateReturn = new URLSearchParams(window.location.hash.slice(1)).get('pirateReturn');
         if (/^\\/games\\/(?:PirateSystem|piratettrpg|PirateV2)\\/campaigns\\.html(?:[?#]|$)/.test(pirateReturn)) {
           window.location.replace(pirateReturn);
         } else {
           navigate('/');
         }`);
 
-let viteEdit = insertBefore(vite, "  return {", "  const pirateProxy = { target: REACT_APP_API_URL || 'http://localhost:5000', changeOrigin: false };\n");
-viteEdit = replaceRequired(viteEdit, "    server: { port: 3000, strictPort: true },", `    server: {
+let viteEdit;
+if (vite !== undefined) {
+  viteEdit = insertBefore(vite, "  return {", "  const pirateProxy = { target: REACT_APP_API_URL || 'http://localhost:5000', changeOrigin: false };\n");
+  viteEdit = replaceRequired(viteEdit, "    server: { port: 3000, strictPort: true },", `    server: {
       port: 3000,
       strictPort: true,
       proxy: {
@@ -138,6 +151,7 @@ viteEdit = replaceRequired(viteEdit, "    server: { port: 3000, strictPort: true
         '/games/PirateV2/api': pirateProxy,
       },
     },`);
+}
 
 const proxy = await readFile(join(source, "nginx-pirate-v2.conf"), "utf8");
 const nginxEdit = insertBefore(nginx, "    location / {", proxy.trimEnd() + "\n\n");
@@ -154,7 +168,7 @@ if (dryRun) {
   await writeFile(files.app, appEdit);
   await writeFile(files.projects, projectsEdit);
   await writeFile(files.login, loginEdit);
-  await writeFile(files.vite, viteEdit);
+  if (viteEdit !== undefined) await writeFile(files.vite, viteEdit);
   await writeFile(files.nginx, nginxEdit);
   console.log("Installed Pirate Web 2.0 source. Follow INSTALL.md to configure storage, install dependencies, and verify it before deployment.");
 }

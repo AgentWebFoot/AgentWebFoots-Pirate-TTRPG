@@ -319,13 +319,16 @@ export function attachBoardLighting({
     const rx = range / grid.columns;
     const ry = range / grid.rows;
     if (rx < 4 && ry < 4) {
+      ink.save();
       ink.beginPath();
       ink.ellipse(selected.x * width, selected.y * height, rx * width, ry * height, 0, 0, Math.PI * 2);
       ink.setLineDash([5, 4]);
-      ink.strokeStyle = "#8af0e8";
+      ink.shadowColor = "#513116";
+      ink.shadowBlur = 2;
+      ink.strokeStyle = "#edbc69";
       ink.lineWidth = 2;
       ink.stroke();
-      ink.setLineDash([]);
+      ink.restore();
     }
     for (const { button, dx, dy } of handles) {
       const x = dx ? clamp(selected.x + dx * Math.max(17 / width, Math.min(2, rx))) : selected.x;

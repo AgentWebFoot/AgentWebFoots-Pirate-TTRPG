@@ -414,6 +414,8 @@ export function mountBoardCompendium(panel, configuration, accountKey, sendSecti
     main { width: 100%; margin: 0; }
     main > header, #tab-navigation { display: none; }
     #subtabs:empty { display: none; }
+    #content { color: var(--board-text); }
+    #content :is(h2, h3, h4, h5, h6):not(article *, table *) { color: var(--board-text) !important; }
     .full-compendium :focus:where(h3, h4, h5, h6, tr, [data-compendium-target]) {
       outline: 2px solid var(--compendium-gold);
       outline-offset: 3px;

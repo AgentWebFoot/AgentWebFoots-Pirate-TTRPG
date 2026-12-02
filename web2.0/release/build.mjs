@@ -106,6 +106,7 @@ await write("site/style.css", css + `
 .pirate-install-notice a { color: inherit; }
 `);
 await write("site/compendium-theme.css", await read("preview/compendium-theme.css"));
+await cp(resolve(project, "preview/parchment-grain.png"), resolve(target, "site/parchment-grain.png"));
 for (const file of ["site-app.js", "pirate-settings.js"]) {
   await write("site/" + file, await read("release/" + file));
 }

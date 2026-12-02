@@ -20,6 +20,33 @@ import { canSeeInLighting, closedDoorSegments, crossesWall, defaultTokenVision, 
 const result = (payload, status = 200) => ({ status, payload });
 const fail = (status, message) => result({ message }, status);
 const emptyBoard = { activeSceneId: null, activeRevision: null, scenes: [], chat: [] };
+
+function playerSceneState(board, user) {
+  return board.playerScenes?.find(entry => entry.user === user);
+}
+
+function selectedPlayerScene(board, user) {
+  const state = playerSceneState(board, user);
+  const personal = state?.selectedSceneId === null ? undefined :
+    board.scenes.find(scene => scene.playerAccess && scene.id === state?.selectedSceneId)?.id ?? state?.assignedSceneId;
+  return {
+    id: personal ?? board.activeSceneId,
+    revision: personal ? state.revision : state ? `${board.activeRevision}:${state.revision}` : board.activeRevision,
+  };
+}
+
+function playerCanOpenScene(board, user, scene) {
+  return scene.playerAccess === true || scene.id === board.activeSceneId ||
+    scene.id === playerSceneState(board, user)?.assignedSceneId;
+}
+
+function updatePlayerScene(board, user, change) {
+  const entries = board.playerScenes ??= [];
+  const previous = playerSceneState(board, user);
+  const entry = { ...previous, user, ...change, revision: randomUUID() };
+  if (previous) Object.assign(previous, entry);
+  else entries.push(entry);
+}
 const visibleChatLimit = 50;
 const characterSkills = new Set(Object.values(characterStats).flat());
 const rollModes = ["normal", "advantage", "disadvantage"];
@@ -296,11 +323,30 @@ export function createCampaignBoardApi({
   const measurements = new Map();
   const liveListeners = new Map();
 
+  function activeAccounts(campaign, user) {
+    const connected = new Set(Array.from(liveListeners.get(campaign.id) ?? [], listener => listener.user));
+    return campaign.members.filter(member => connected.has(member.id))
+      .map(({ id, name }) => ({ name, isSeaMaster: id === campaign.ownerId,
+        ...(user === campaign.ownerId && { id }) }));
+  }
+
+  function publishActiveAccounts(id) {
+    const campaign = getState().campaigns.find(item => item.id === id);
+    if (!campaign) return;
+    const members = new Set(campaign.members.map(member => member.id));
+    const playerPayload = JSON.stringify({ activeAccounts: activeAccounts(campaign) });
+    const managerPayload = JSON.stringify({ activeAccounts: activeAccounts(campaign, campaign.ownerId) });
+    for (const listener of liveListeners.get(id) ?? []) {
+      if (members.has(listener.user)) listener.publishActiveAccounts(listener.user === campaign.ownerId ? managerPayload : playerPayload);
+    }
+  }
+
   function visibleMeasurements(campaign, user) {
     const isSeaMaster = campaign.ownerId === user;
+    const view = selectedPlayerScene(campaign.board ?? emptyBoard, user);
     return [...(campaign.board?.measurements ?? []), ...(measurements.get(campaign.id)?.values() ?? [])]
       .filter(({ id, user: sender, sceneId, audience }) =>
-        (isSeaMaster || sceneId === campaign.board?.activeSceneId) &&
+        (isSeaMaster || sceneId === view.id) &&
         campaign.members.some(member => member.id === sender) &&
         (sender === user ? Boolean(id) : audience === "everyone" || (isSeaMaster && audience === "sea-master")))
       .map(({ id, user: sender, sceneId, name, points, shape, origin }) => ({
@@ -335,24 +381,26 @@ export function createCampaignBoardApi({
   const characterOwner = (sheet, type) => type === "character" ? sheet?.playerId : undefined;
   const controlsToken = (token, ownerId, user) => ownerId === user || token.controllers.includes(user);
   const visionPlayers = (token, ownerId) => token.visionPlayers ?? (ownerId ? [ownerId] : []);
+  const currentPlayers = (campaign, players) => players?.filter(id => campaign.members.some(member => member.id === id));
 
   function canAdjustIndicator(campaign, token, sheet, indicator, user) {
     const access = sheet ? sheetAccess(campaign, sheet, user) : "none";
-    const isSeaMaster = campaign.ownerId === user;
-    if (!isSeaMaster && token.link && access === "none") return false;
-    if (editsLinkedStat(indicator, token.link?.type)) return access === "edit";
-    return isSeaMaster || characterOwner(sheet, token.link?.type) === user || token.controllers.includes(user);
+    const controls = (!token.link || Boolean(sheet)) && controlsToken(token, characterOwner(sheet, token.link?.type), user);
+    if (editsLinkedStat(indicator, token.link?.type)) return access === "edit" || controls;
+    return campaign.ownerId === user || controls;
   }
 
   function canApplyTokenDamage(campaign, token, sheet, user) {
     if (!sheet) return false;
-    const access = sheetAccess(campaign, sheet, user);
-    return access === "edit" || (token.link.type === "npc" && access !== "none" && token.controllers.includes(user));
+    return sheetAccess(campaign, sheet, user) === "edit" ||
+      (token.link.type === "npc" && token.controllers.includes(user));
   }
 
   function canEditTokenConditions(campaign, token, sheet, user) {
     if (token.link?.type === "character") return Boolean(sheet && sheetAccess(campaign, sheet, user) === "edit");
-    return campaign.ownerId === user || (sheet ? canApplyTokenDamage(campaign, token, sheet, user) : controlsToken(token, undefined, user));
+    return campaign.ownerId === user || (sheet
+      ? sheetAccess(campaign, sheet, user) !== "none" && canApplyTokenDamage(campaign, token, sheet, user)
+      : controlsToken(token, undefined, user));
   }
 
   const conditionOption = ({ name, hasStack, hasSource }) => ({ name, hasStack: Boolean(hasStack), hasSource: Boolean(hasSource) });
@@ -422,6 +470,7 @@ export function createCampaignBoardApi({
   function snapshot(data, campaign, user) {
     const board = campaign.board ?? emptyBoard;
     const isSeaMaster = campaign.ownerId === user;
+    const view = isSeaMaster ? { id: board.activeSceneId, revision: board.activeRevision } : selectedPlayerScene(board, user);
     const chat = chatPage(board.chat ?? [], user, isSeaMaster);
     const sheets = new Map();
     for (const [type, entries] of [["character", campaign.assignments], ["npc", campaign.npcs ?? []]]) {
@@ -442,7 +491,8 @@ export function createCampaignBoardApi({
     }
 
     function readIndicators(token, sheet) {
-      if (!isSeaMaster && token.link && !sheet?.visible) return;
+      if (!isSeaMaster && token.link && !sheet?.visible &&
+        !(sheet && pieceLayer(token, "tokens") === "tokens" && token.controllers.includes(user))) return;
       if (!token.indicators && !sheet) return;
       return Array.from({ length: indicatorCount }, (_, index) => {
         const indicator = tokenIndicator(token, sheet?.record, index);
@@ -526,7 +576,7 @@ export function createCampaignBoardApi({
         tokens: visible.map(token => {
           const sheet = sheets.get(token.link?.id);
           const playerToken = pieceLayer(token, "tokens") === "tokens";
-          const viewers = visionPlayers(token, sheet?.ownerId).filter(playerId => campaign.members.some(member => member.id === playerId));
+          const viewers = currentPlayers(campaign, visionPlayers(token, sheet?.ownerId));
           const resources = (isSeaMaster || playerToken) && canApplyTokenDamage(campaign, token, sheet?.record, user)
             ? damageResources(token, getSheetValues(sheet))
             : undefined;
@@ -551,6 +601,7 @@ export function createCampaignBoardApi({
             indicators: readIndicators(token, sheet),
             tokenIndicators: isSeaMaster ? token.indicators : undefined,
             sharedIndicators: isSeaMaster ? sheetIndicators(sheet?.record) : undefined,
+            hasTokenDefaults: isSeaMaster && sheet ? Boolean(sheet.record.tokenDefaults) : undefined,
             indicatorMaxima: isSeaMaster ? getSheetValues(sheet)?.maxima : undefined,
             width: token.width,
             height: token.height,
@@ -561,6 +612,7 @@ export function createCampaignBoardApi({
             canSeeFrom: isSeaMaster ? token.layer !== "map" : playerToken && viewers.includes(user),
             vision: isSeaMaster || (playerToken && viewers.includes(user)) ? token.vision ?? defaultTokenVision : undefined,
             lightRadius: isSeaMaster || (playerToken && controlsToken(token, sheet?.ownerId, user)) ? token.lightRadius ?? 0 : undefined,
+            lightFade: isSeaMaster ? token.lightFade : undefined,
             visionPlayers: isSeaMaster ? viewers : undefined,
             damageTarget: resources && { health: resources.health.value, endurance: resources.endurance.value },
             damageDefenses: resources && damageDefenses(token, getSheetValues(sheet), resources),
@@ -572,7 +624,11 @@ export function createCampaignBoardApi({
       };
     }
     return {
-      name: campaign.name, isSeaMaster, activeSceneId: board.activeSceneId, activeRevision: board.activeRevision,
+      name: campaign.name, isSeaMaster, activeSceneId: view.id, activeRevision: view.revision,
+      defaultSceneId: board.activeSceneId,
+      assignedSceneId: isSeaMaster ? undefined : playerSceneState(board, user)?.assignedSceneId,
+      sceneOptions: board.scenes.filter(scene => isSeaMaster || playerCanOpenScene(board, user, scene))
+        .map(({ id, name, playerAccess }) => ({ id, name, playerAccess: Boolean(playerAccess) })),
       chat: chat.messages, hasChatHistory: chat.hasMore,
       shipCombat: campaignShips.forBoard(data, campaign, user),
       campaignShips: campaignShips.list(campaign),
@@ -582,9 +638,12 @@ export function createCampaignBoardApi({
         id, type, name, image, folderId: record.folderId ?? null, canPlace: isSeaMaster || ownerId === user,
         rosterOrder: record.rosterOrder,
       })),
-      scenes: board.scenes.filter(scene => isSeaMaster || scene.id === board.activeSceneId).map(sceneSnapshot),
+      scenes: board.scenes.filter(scene => isSeaMaster || scene.id === view.id).map(sceneSnapshot),
       ...(isSeaMaster ? {
-        players: campaign.members.filter(member => member.id !== user),
+        players: campaign.members.filter(member => member.id !== user).map(member => ({
+          ...member, sceneId: selectedPlayerScene(board, member.id).id,
+          assignedSceneId: playerSceneState(board, member.id)?.assignedSceneId,
+        })),
         images: (board.images ?? []).map(({ id, label }) => ({ id, label })),
       } : {}),
     };
@@ -606,7 +665,8 @@ export function createCampaignBoardApi({
     const [resource, sceneId, action, itemId, operation, ...rest] = parts;
     if (rest.length) return fail(404, "Board route not found.");
     if (!resource && !parts.length && method === "GET") {
-      return result({ ...snapshot(data, campaign, user), measurements: visibleMeasurements(campaign, user) });
+      return result({ ...snapshot(data, campaign, user), measurements: visibleMeasurements(campaign, user),
+        activeAccounts: activeAccounts(campaign, user) });
     }
     if (resource === "images") {
       if (!isSeaMaster) return fail(403, "Only the Sea Master can access the board image library.");
@@ -640,6 +700,7 @@ export function createCampaignBoardApi({
       return { status: 200, subscribe(send) {
         let last;
         let lastMeasurements = "[]";
+        let lastActiveAccounts;
         function publishRulers(current = findCampaign(getState(), id, user)) {
           if (!current) return;
           const rulers = visibleMeasurements(current, user);
@@ -652,19 +713,33 @@ export function createCampaignBoardApi({
         function publish() {
           const state = getState();
           const current = findCampaign(state, id, user);
-          const payload = JSON.stringify(current ? snapshot(state, current, user) : { unavailable: true });
+          const board = current ? snapshot(state, current, user) : { unavailable: true };
+          const payload = JSON.stringify(board);
           if (payload !== last) {
+            const initial = last === undefined && current;
             last = payload;
-            send(payload, !current);
+            if (initial) {
+              const presence = { activeAccounts: activeAccounts(current, user) };
+              lastActiveAccounts = JSON.stringify(presence);
+              send(JSON.stringify({ ...board, ...presence }));
+            } else {
+              send(payload, !current);
+            }
           }
           publishRulers(current);
         }
         const listeners = liveListeners.get(id) ?? new Set();
         const listener = {
+          user,
+          publishActiveAccounts(payload) {
+            if (payload === lastActiveAccounts) return;
+            lastActiveAccounts = payload;
+            send(payload);
+          },
           publishRulers: () => publishRulers(),
           publishPing(ping) {
             const current = findCampaign(getState(), id, user);
-            if (current && (current.ownerId === user || current.board?.activeSceneId === ping.sceneId)) {
+            if (current && (current.ownerId === user || selectedPlayerScene(current.board ?? emptyBoard, user).id === ping.sceneId)) {
               send(JSON.stringify({ ping }));
             }
           },
@@ -673,10 +748,12 @@ export function createCampaignBoardApi({
         listeners.add(listener);
         const unsubscribe = observe(publish);
         publish();
+        publishActiveAccounts(id);
         return () => {
           unsubscribe();
           listeners.delete(listener);
           if (!listeners.size) liveListeners.delete(id);
+          else publishActiveAccounts(id);
         };
       } };
     }
@@ -712,7 +789,7 @@ export function createCampaignBoardApi({
         return fail(400, "Choose who can see the measurement.");
       }
       const board = campaign.board ?? emptyBoard;
-      if (!board.scenes.some(scene => scene.id === rulerScene) || (!isSeaMaster && board.activeSceneId !== rulerScene)) {
+      if (!board.scenes.some(scene => scene.id === rulerScene) || (!isSeaMaster && selectedPlayerScene(board, user).id !== rulerScene)) {
         return fail(404, "This scene is unavailable to your account.");
       }
       const measurement = {
@@ -724,7 +801,7 @@ export function createCampaignBoardApi({
           const current = findCampaign(next, id, user);
           if (!current) return missing();
           if (!current.board?.scenes.some(scene => scene.id === rulerScene) ||
-            (current.ownerId !== user && current.board.activeSceneId !== rulerScene)) {
+            (current.ownerId !== user && selectedPlayerScene(current.board, user).id !== rulerScene)) {
             return fail(404, "This scene is unavailable to your account.");
           }
           const saved = { ...measurement, id: randomUUID() };
@@ -846,7 +923,8 @@ export function createCampaignBoardApi({
         if (!entry?.attack || !entry.damageRoll || !canSeeChat(entry, user, isSeaMaster)) {
           return fail(404, "This damage roll is unavailable to your account.");
         }
-        if (!isSeaMaster && (targetSceneId !== board.activeSceneId || activeRevision !== board.activeRevision)) {
+        const view = selectedPlayerScene(board, user);
+        if (!isSeaMaster && (targetSceneId !== view.id || activeRevision !== view.revision)) {
           return fail(409, "The active scene changed. Select the target again.");
         }
         const targetScene = board.scenes.find(scene => scene.id === targetSceneId);
@@ -990,7 +1068,8 @@ export function createCampaignBoardApi({
         const board = current.board ??= structuredClone(emptyBoard);
         let token;
         if (target) {
-          if (current.ownerId !== user && (target.sceneId !== board.activeSceneId || target.activeRevision !== board.activeRevision)) {
+          const view = selectedPlayerScene(board, user);
+          if (current.ownerId !== user && (target.sceneId !== view.id || target.activeRevision !== view.revision)) {
             return fail(409, "The active scene changed. Open the NPC token again.");
           }
           const scene = board.scenes.find(item => item.id === target.sceneId);
@@ -1072,16 +1151,54 @@ export function createCampaignBoardApi({
         return result({ id: message.id }, 201);
       });
     }
+    if (method === "POST" && parts.length === 1 && resource === "scene-view") {
+      const { sceneId: requested } = body ?? {};
+      if (isSeaMaster) return fail(403, "The Sea Master previews scenes from the scene menu.");
+      if (requested !== null && typeof requested !== "string") return fail(400, "Choose a scene to open.");
+      return update(next => {
+        const current = findCampaign(next, id, user);
+        if (!current) return missing();
+        const board = current.board ??= structuredClone(emptyBoard);
+        const chosen = board.scenes.find(scene => scene.id === requested);
+        if (requested !== null && (!chosen || !playerCanOpenScene(board, user, chosen))) {
+          return fail(404, "This scene is unavailable to your account.");
+        }
+        updatePlayerScene(board, user, { selectedSceneId: requested === board.activeSceneId ? null : requested });
+        return result({});
+      });
+    }
+    if (method === "POST" && parts.length === 1 && resource === "player-scene") {
+      if (!isSeaMaster) return fail(403, "Only the Sea Master can assign a player's scene.");
+      const { playerId, sceneId: requestedSceneId } = body ?? {};
+      if (typeof playerId !== "string" || (requestedSceneId !== null && typeof requestedSceneId !== "string")) {
+        return fail(400, "Choose a player and a scene.");
+      }
+      return update(next => {
+        const current = findCampaign(next, id, user);
+        if (!current) return missing();
+        if (playerId === user || !current.members.some(member => member.id === playerId)) {
+          return fail(404, "This player is unavailable.");
+        }
+        const board = current.board ??= structuredClone(emptyBoard);
+        if (requestedSceneId !== null && !board.scenes.some(scene => scene.id === requestedSceneId)) {
+          return fail(404, "This scene is unavailable.");
+        }
+        const assignedSceneId = requestedSceneId === board.activeSceneId ? null : requestedSceneId;
+        updatePlayerScene(board, playerId, { assignedSceneId, selectedSceneId: undefined });
+        return result({ assignedSceneId });
+      });
+    }
     if (resource !== "scenes") return fail(404, "Board route not found.");
 
     const activeBoard = campaign.board ?? emptyBoard;
     const scene = activeBoard.scenes.find(item => item.id === sceneId);
-    if (sceneId && (!scene || (!isSeaMaster && scene.id !== activeBoard.activeSceneId))) {
+    const activeView = selectedPlayerScene(activeBoard, user);
+    if (sceneId && (!scene || (!isSeaMaster && scene.id !== activeView.id))) {
       return fail(404, "This scene is unavailable to your account.");
     }
     if (scene && action === "ping" && parts.length === 3 && method === "POST") {
       if (!position(body)) return fail(400, "Choose a point on the board to ping.");
-      if (!isSeaMaster && body.activeRevision !== activeBoard.activeRevision) {
+      if (!isSeaMaster && body.activeRevision !== activeView.revision) {
         return fail(409, "The active scene changed. Try the ping again.");
       }
       const ping = { sceneId, x: body.x, y: body.y };
@@ -1096,7 +1213,7 @@ export function createCampaignBoardApi({
         const manager = current.ownerId === user;
         const board = current.board;
         const selected = board?.scenes.find(item => item.id === sceneId);
-        if (!selected || (!manager && sceneId !== board.activeSceneId)) {
+        if (!selected || (!manager && sceneId !== selectedPlayerScene(board, user).id)) {
           return fail(404, "This scene is unavailable to your account.");
         }
         const order = selected.turnOrder ??= { entries: [], activeId: null };
@@ -1227,7 +1344,8 @@ export function createCampaignBoardApi({
         const board = current.board;
         const selected = board?.scenes.find(item => item.id === sceneId);
         if (!selected) return fail(404, "This scene is unavailable to your account.");
-        if (!isSeaMaster && (sceneId !== board.activeSceneId || body?.activeRevision !== board.activeRevision)) {
+        const view = selectedPlayerScene(board, user);
+        if (!isSeaMaster && (sceneId !== view.id || body?.activeRevision !== view.revision)) {
           return fail(409, "The active scene changed. Select the scene again.");
         }
         const drawings = selected.drawings ??= [];
@@ -1384,7 +1502,8 @@ export function createCampaignBoardApi({
           return result({ id: created.id }, 201);
         }
         const selected = board.scenes.find(item => item.id === sceneId);
-        if (!selected || (!isSeaMaster && selected.id !== board.activeSceneId)) {
+        const view = selectedPlayerScene(board, user);
+        if (!selected || (!isSeaMaster && selected.id !== view.id)) {
           return fail(404, "This scene is unavailable to your account.");
         }
         if (method === "POST" && action === "activate" && parts.length === 3) {
@@ -1393,6 +1512,24 @@ export function createCampaignBoardApi({
             board.activeRevision = randomUUID();
           }
           return result({});
+        }
+        if (method === "POST" && action === "access" && parts.length === 3) {
+          const { name, playerAccess } = body ?? {};
+          if (typeof playerAccess !== "boolean") return fail(400, "Choose whether players can open this scene.");
+          if (name !== undefined) {
+            const title = boundedText(name, 80);
+            if (!title) return fail(400, "Enter a scene name of 1 to 80 characters.");
+            selected.name = title;
+          }
+          selected.playerAccess = playerAccess;
+          if (!playerAccess) {
+            for (const entry of board.playerScenes ?? []) {
+              if (entry.selectedSceneId === selected.id && entry.assignedSceneId !== selected.id) {
+                updatePlayerScene(board, entry.user, { selectedSceneId: undefined });
+              }
+            }
+          }
+          return result({ playerAccess, ...(name !== undefined && { name: selected.name }) });
         }
         if (method === "POST" && action === "sea-master-opacity" && parts.length === 3) {
           const opacity = body?.opacity;
@@ -1539,7 +1676,7 @@ export function createCampaignBoardApi({
             if (!controlsToken(piece, characterOwner(findSheet(current, piece.link), piece.link?.type), user)) {
               return fail(403, "You cannot reorder this token.");
             }
-            if (activeRevision !== board.activeRevision) return fail(409, "The active scene changed. Try again.");
+            if (activeRevision !== view.revision) return fail(409, "The active scene changed. Try again.");
           }
           pieces.splice(index, 1);
           if (direction === "front") pieces.push(piece);
@@ -1595,7 +1732,7 @@ export function createCampaignBoardApi({
           if (!isSeaMaster && characterOwner(sheet, link?.type) !== user) {
             return fail(403, "You can only place tokens for your own characters.");
           }
-          if (!isSeaMaster && body.activeRevision !== board.activeRevision) {
+          if (!isSeaMaster && body.activeRevision !== view.revision) {
             return fail(409, "The active scene changed. Try placing the token again.");
           }
           if (link && !sheet) return fail(400, "Choose a sheet assigned to this campaign.");
@@ -1612,7 +1749,10 @@ export function createCampaignBoardApi({
             controllers: [], revision: randomUUID(),
             ...(layer !== "tokens" && { layer }),
           };
-          if (sheet) token.link = { type: link.type, id: link.id };
+          if (sheet) {
+            token.link = { type: link.type, id: link.id };
+            if (sheet.tokenDefaults) Object.assign(token, structuredClone(sheet.tokenDefaults));
+          }
           selected.tokens.push(token);
           return result({ id: token.id }, 201);
         }
@@ -1622,13 +1762,13 @@ export function createCampaignBoardApi({
         const ownerId = characterOwner(sheet, token.link?.type);
         if (tokenConditions) {
           if (!canEditTokenConditions(current, token, sheet, user)) return fail(403, "You cannot edit this token’s conditions.");
-          if (!isSeaMaster && body?.activeRevision !== board.activeRevision) return fail(409, "The active scene changed. Open the token again.");
+          if (!isSeaMaster && body?.activeRevision !== view.revision) return fail(409, "The active scene changed. Open the token again.");
           const changed = editTokenConditions(next, sheet, token, body);
           return changed.status < 400 ? result({}) : changed;
         }
         if (lock || move || transform || tokenLight) {
           if (!isSeaMaster && !controlsToken(token, ownerId, user)) return fail(403, "You cannot change this token.");
-          if (!isSeaMaster && body?.activeRevision !== board.activeRevision) {
+          if (!isSeaMaster && body?.activeRevision !== view.revision) {
             return fail(409, "The board changed. Try the change again.");
           }
           if (lock) return setPieceLock(token, body);
@@ -1642,7 +1782,7 @@ export function createCampaignBoardApi({
           }
         }
         if (adjustIndicator) {
-          if (!isSeaMaster && body?.activeRevision !== board.activeRevision) {
+          if (!isSeaMaster && body?.activeRevision !== view.revision) {
             return fail(409, "The active scene changed. Try the adjustment again.");
           }
           const { index, expression } = body ?? {};
@@ -1672,6 +1812,23 @@ export function createCampaignBoardApi({
           return result({ value });
         }
         if (method === "POST" && operation === "indicators") return saveIndicators(token, sheet, body);
+        if (operation === "defaults" && parts.length === 5 && ["POST", "DELETE"].includes(method)) {
+          if (!sheet) return fail(400, "Link this token to a campaign sheet to save defaults.");
+          if (method === "DELETE") {
+            delete sheet.tokenDefaults;
+          } else {
+            sheet.tokenDefaults = structuredClone({
+              controllers: currentPlayers(current, token.controllers),
+              visionPlayers: currentPlayers(current, token.visionPlayers),
+              vision: token.vision,
+              lightRadius: token.lightRadius,
+              lightFade: token.lightFade,
+              indicators: token.indicators?.map(indicator =>
+                indicator?.stat ? { stat: indicator.stat, max: indicator.max } : indicator),
+            });
+          }
+          return result({});
+        }
         if (method === "POST" && operation === "rename") {
           const label = boundedText(body?.label, 60);
           if (typeof body?.label !== "string" || body.label.trim().length > 60) {

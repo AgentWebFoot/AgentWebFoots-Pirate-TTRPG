@@ -12,6 +12,7 @@ const assets = new Map([
   ["/", ["index.html", "text/html"]],
   ["/app.js", ["app.js", "text/javascript"]],
   ["/style.css", ["style.css", "text/css"]],
+  ["/parchment-grain.png", ["parchment-grain.png", "image/png"]],
   ["/compendium-theme.css", ["compendium-theme.css", "text/css"]],
   ["/equipment-compendium.js", ["equipment-compendium.js", "text/javascript"]],
   ["/pirate-frame.js", ["pirate-frame.js", "text/javascript"]],

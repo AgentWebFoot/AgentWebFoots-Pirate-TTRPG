@@ -186,14 +186,16 @@ export function attachBoardDrawing({ viewport, stage, canvas, mapCanvas, seaMast
   function paintSelection(mark, width, height) {
     const box = markBounds(mark, width, height);
     context.save();
-    context.strokeStyle = "#8af0e8";
+    context.shadowColor = "#513116";
+    context.shadowBlur = 2;
+    context.strokeStyle = "#edbc69";
     context.lineWidth = 1;
     context.setLineDash([4, 4]);
     const padding = mark.kind === "pen" || isLine(mark.kind) ? 4 : 0;
     context.strokeRect(box.left * width - padding, box.top * height - padding,
       (box.right - box.left) * width + 2 * padding, (box.bottom - box.top) * height + 2 * padding);
     context.setLineDash([]);
-    context.fillStyle = "#8af0e8";
+    context.fillStyle = "#edbc69";
     for (const { x, y } of handles(mark, box)) {
       if (mark.kind === "door") {
         context.beginPath();

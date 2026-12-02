@@ -648,6 +648,7 @@ export function createCampaignApi({
           const target = decodeURIComponent(resourceId.slice("player-".length));
           if (target === user) return fail(400, "The Sea Master is the campaign owner.");
           current.members = current.members.filter(item => item.id !== target);
+          if (current.board?.playerScenes) current.board.playerScenes = current.board.playerScenes.filter(entry => entry.user !== target);
           for (const scene of current.board?.scenes ?? []) {
             for (const token of scene.tokens) token.controllers = token.controllers.filter(player => player !== target);
           }
@@ -655,6 +656,13 @@ export function createCampaignApi({
           for (const assignment of [...current.assignments, ...(current.npcs ?? [])]) {
             if (assignment.permissions) {
               assignment.permissions = assignment.permissions.filter(grant => grant.playerId !== target);
+            }
+            const defaults = assignment.tokenDefaults;
+            if (defaults) {
+              defaults.controllers = defaults.controllers.filter(player => player !== target);
+              if (defaults.visionPlayers) {
+                defaults.visionPlayers = defaults.visionPlayers.filter(player => player !== target);
+              }
             }
           }
         } else {
